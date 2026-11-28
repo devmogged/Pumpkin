@@ -374,6 +374,7 @@ impl Mob for DrownedEntity {
     }
 
     fn base_tick(&self) {
+        self.get_mob_entity().living_entity.tick_air_supply(self);
         let entity = self.get_entity();
         entity.set_swimming(
             !self.get_mob_entity().is_no_ai() && entity.is_under_water() && self.wants_to_swim(),
