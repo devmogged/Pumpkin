@@ -588,6 +588,59 @@ impl<'a> Explosion<'a> {
 
             self.on_explosion_hit(entity_base.as_ref());
         }
+
+        // Generic entity queries in the original multipart implementation append
+        // the independently damageable parts after ordinary entities. They are
+        // not pushable; forward only damage to the parent with the part multiplier.
+        for parent in world.multipart_entities_at_box(&search_box) {
+            let entity = parent.get_entity();
+            if !entity.is_alive()
+                || self
+                    .source
+                    .is_some_and(|source| source.get_entity().entity_id == entity.entity_id)
+                || !calc.should_damage_entity(self, parent.as_ref())
+                || self
+                    .source
+                    .is_some_and(|source| !source.do_teams_allow_damage(parent.as_ref()))
+            {
+                continue;
+            }
+            let position = entity.pos.load();
+            let parts = entity
+                .multipart_regions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            for (relative, multiplier) in parts {
+                if !entity.is_alive() {
+                    break;
+                }
+                let bounds = BoundingBox::new(relative.min + position, relative.max + position);
+                if !bounds.intersects(&search_box) {
+                    continue;
+                }
+                let part_pos = Vector3::new(
+                    f64::midpoint(bounds.min.x, bounds.max.x),
+                    bounds.min.y,
+                    f64::midpoint(bounds.min.z, bounds.max.z),
+                );
+                let distance = part_pos.squared_distance_to_vec(&self.pos).sqrt() / radius;
+                if distance > 1.0 {
+                    continue;
+                }
+                let exposure = Self::calculate_exposure_box(&self.pos, bounds, world) as f64;
+                let impact = (1.0 - distance) * exposure;
+                let damage = (f64::midpoint(impact * impact, impact) * 7.0 * radius + 1.0) as f32;
+                parent.damage_with_context(
+                    parent.as_ref(),
+                    damage * multiplier,
+                    self.damage_type(),
+                    None,
+                    self.source,
+                    self.indirect_source(),
+                );
+            }
+        }
     }
 
     /// A pushed redirectable projectile now belongs to whoever caused the explosion, and a player remembers the
@@ -616,8 +669,14 @@ impl<'a> Explosion<'a> {
         entity: &Entity,
         world: &Arc<World>,
     ) -> f32 {
-        let bbox = entity.bounding_box.load();
+        Self::calculate_exposure_box(explosion_pos, entity.bounding_box.load(), world)
+    }
 
+    fn calculate_exposure_box(
+        explosion_pos: &Vector3<f64>,
+        bbox: BoundingBox,
+        world: &Arc<World>,
+    ) -> f32 {
         let step_x = 1.0 / ((bbox.max.x - bbox.min.x) * 2.0 + 1.0);
         let step_y = 1.0 / ((bbox.max.y - bbox.min.y) * 2.0 + 1.0);
         let step_z = 1.0 / ((bbox.max.z - bbox.min.z) * 2.0 + 1.0);
