@@ -4095,6 +4095,20 @@ impl LivingEntity {
     ) -> bool {
         let mut amount = amount;
 
+        if let Some(server) = self.entity.world.load().server.upgrade()
+            && server.plugin_manager.has_handlers::<crate::plugin::api::events::entity::EntityDamageObservedEvent>()
+        {
+            let mut observed = crate::plugin::api::events::entity::EntityDamageObservedEvent {
+                hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
+                    self.entity.entity_id, damage_type, amount.max(0.0),
+                ).with_source(
+                    cause.map(|entity| entity.get_entity().entity_id),
+                    source.map(|entity| entity.get_entity().entity_id),
+                ),
+            };
+            server.plugin_manager.fire_blocking(&server, &mut observed);
+        }
+
         // Check invulnerability before applying damage
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
