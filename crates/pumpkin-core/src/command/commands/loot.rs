@@ -288,7 +288,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
         (1, Some(table)) => {
             let drop = &drops[0];
             let item = drop.item;
-            let item_name = item.registry_key;
+            let item_name = item.vanilla_view().registry_key;
             let display_comp = TextComponent::text("[")
                 .add_child(item.translated_name())
                 .add_child(TextComponent::text("]"))
@@ -310,7 +310,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
         (1, None) => {
             let drop = &drops[0];
             let item = drop.item;
-            let item_name = item.registry_key;
+            let item_name = item.vanilla_view().registry_key;
             let display_comp = TextComponent::text("[")
                 .add_child(item.translated_name())
                 .add_child(TextComponent::text("]"))

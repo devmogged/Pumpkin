@@ -47,7 +47,7 @@ impl CommandExecutor for GiveExecutor {
             }
         }
 
-        let item_name = item.registry_key;
+        let item_name = item.vanilla_view().registry_key;
         let msg = if targets.len() == 1 {
             TextComponent::translate_cross(
                 pumpkin_data::translation::java::COMMANDS_GIVE_SUCCESS_SINGLE,
