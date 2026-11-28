@@ -224,6 +224,9 @@ pub fn build() -> TokenStream {
             #[must_use]
             #[allow(clippy::match_overlapping_arm)]
             pub const fn from_state_id(id: BlockStateId) -> Option<&'static Self> {
+                if !id.is_vanilla() {
+                    return None;
+                }
                 match id.as_u16() {
                     #(#state_arms)*
                     _ => None,
