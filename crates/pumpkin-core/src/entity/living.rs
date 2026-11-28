@@ -4142,6 +4142,20 @@ impl LivingEntity {
     ) -> bool {
         let mut amount = amount;
 
+        if let Some(server) = self.entity.world.load().server.upgrade()
+            && server.plugin_manager.has_handlers::<crate::plugin::api::events::entity::EntityDamageObservedEvent>()
+        {
+            let observed = crate::plugin::api::events::entity::EntityDamageObservedEvent {
+                hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
+                    self.entity.entity_id, damage_type, amount.max(0.0),
+                ).with_source(
+                    cause.map(|entity| entity.get_entity().entity_id),
+                    source.map(|entity| entity.get_entity().entity_id),
+                ),
+            };
+            server.plugin_manager.fire_blocking(&server, observed);
+        }
+
         // Check invulnerability before applying damage
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
@@ -4329,10 +4343,10 @@ impl LivingEntity {
 
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
-        match caller.get_mob() {
+        let (dmg_to_health, absorbed_damage) = match caller.get_mob() {
             Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, incoming),
             None => self.actually_hurt(caller, damage_type, source, cause, incoming),
-        }
+        };
         let play_sound = took_full_damage && self.health.load() > 0.0;
 
         if let Some(attacker) = cause.or(source)
@@ -4443,6 +4457,14 @@ impl LivingEntity {
             );
         }
 
+        if server.plugin_manager.has_handlers::<crate::plugin::api::events::entity::EntityDamageAcceptedEvent>() {
+            let event = crate::plugin::api::events::entity::EntityDamageAcceptedEvent {
+                hit: damage_event,
+                health_damage: dmg_to_health,
+                absorbed_damage,
+            };
+            server.plugin_manager.fire_blocking(&server, event);
+        }
         true
     }
 
@@ -4456,7 +4478,7 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
-    ) {
+    ) -> (f32, f32) {
         let world = self.entity.world.load();
         let damage_after_armor =
             self.get_damage_after_armor_absorb(caller, damage, &damage_type, cause.or(source));
@@ -4576,6 +4598,7 @@ impl LivingEntity {
                 );
             }
         }
+        (dmg_to_health, absorbed_damage)
     }
 
     pub fn damage(&self, caller: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {

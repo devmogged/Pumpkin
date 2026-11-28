@@ -415,13 +415,13 @@ impl Mob for ArmadilloEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
-    ) {
+    ) -> (f32, f32) {
         self.mob_entity.reset_love_ticks();
-        self.mob_entity
+        let damage_result = self.mob_entity
             .living_entity
             .actually_hurt(caller, damage_type, source, cause, damage);
         if self.mob_entity.is_no_ai() || self.mob_entity.living_entity.is_dead_or_dying() {
-            return;
+            return damage_result;
         }
         if cause
             .or(source)
@@ -440,6 +440,7 @@ impl Mob for ArmadilloEntity {
         } else if damage_type.has_tag(&tag::DamageType::MINECRAFT_PANIC_ENVIRONMENTAL_CAUSES) {
             self.roll_out();
         }
+        damage_result
     }
 
     fn modify_incoming_damage(&self, amount: f32, _damage_type: DamageType) -> f32 {

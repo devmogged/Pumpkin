@@ -2236,7 +2236,7 @@ pub trait Mob: EntityBase + Send + Sync {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
-    ) {
+    ) -> (f32, f32) {
         if self.as_animal().is_some() {
             self.get_mob_entity().reset_love_ticks();
         }
@@ -2246,7 +2246,7 @@ pub trait Mob: EntityBase + Send + Sync {
             source,
             cause,
             damage,
-        );
+        )
     }
 
     /// Called after the base damage attempt, whether or not it applied damage.
