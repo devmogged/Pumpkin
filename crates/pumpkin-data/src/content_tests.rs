@@ -223,6 +223,49 @@ fn state_allocator_crosses_u16_and_preserves_saved_ids() -> Result<(), Box<dyn s
 }
 
 #[test]
+fn state_allocator_reserves_unloaded_sentinel() -> Result<(), Box<dyn std::error::Error>> {
+    let world = tempfile::tempdir()?;
+    let file = world.path().join("registry.dat");
+    std::fs::write(
+        &file,
+        r#"{"blocks":{},"states":{"test:removed{}":4294967293},"items":{}}"#,
+    )?;
+    let registry = Registry::open(&file, &[definition("test:last")], &[])?;
+    let last = registry
+        .block("test:last")
+        .ok_or("last state missing")?
+        .default_state
+        .id;
+    assert_eq!(last.as_u32(), u32::MAX - 1);
+    assert!(registry.state(u32::MAX).is_none());
+    let saved = std::fs::read(&file)?;
+    assert!(
+        Registry::open(
+            &file,
+            &[definition("test:last"), definition("test:overflow")],
+            &[]
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&file)?, saved);
+    let reopened = Registry::open(&file, &[definition("test:last")], &[])?;
+    assert_eq!(
+        reopened
+            .block("test:last")
+            .ok_or("last state lost")?
+            .default_state
+            .id,
+        last
+    );
+    std::fs::write(
+        &file,
+        r#"{"blocks":{},"states":{"test:invalid{}":4294967295},"items":{}}"#,
+    )?;
+    assert!(Registry::open(&file, &[], &[]).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_slab_can_copy_a_different_blocks_material() -> Result<(), Box<dyn std::error::Error>> {
     use crate::map_color::MapColor;
 
