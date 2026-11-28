@@ -4155,7 +4155,7 @@ impl LivingEntity {
             && let Some(server) = self.entity.world.load().server.upgrade()
             && server.plugin_manager.has_handlers::<crate::plugin::api::events::entity::EntityDamageRejectedEvent>()
         {
-            let mut event = crate::plugin::api::events::entity::EntityDamageRejectedEvent {
+            let event = crate::plugin::api::events::entity::EntityDamageRejectedEvent {
                 hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
                     self.entity.entity_id, damage_type, amount,
                 ).with_source(
@@ -4163,7 +4163,7 @@ impl LivingEntity {
                     source.map(|entity| entity.get_entity().entity_id),
                 ),
             };
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
         accepted
     }
