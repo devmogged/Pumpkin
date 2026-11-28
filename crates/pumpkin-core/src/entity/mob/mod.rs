@@ -2074,7 +2074,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn post_tick(&self) {}
 
-    fn base_tick(&self) {}
+    fn base_tick(&self) {
+        if let Some(mob) = self.get_mob() {
+            self.get_mob_entity().living_entity.tick_air_supply(mob);
+        }
+    }
 
     fn travel(&self, _caller: &dyn EntityBase) -> bool {
         false
