@@ -6128,6 +6128,45 @@ mod ai_step_tests {
     }
 
     #[tokio::test]
+    async fn stationary_mob_gravity_sets_ground_on_downward_collision() -> TestResult {
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
+        let living = &mob.mob.living_entity;
+        let entity = &living.entity;
+        let floor = BlockPos::new(8, 63, 8);
+        world.set_block_state(
+            &floor,
+            Block::STONE.default_state.id,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        entity.set_pos(Vector3::new(8.5, 64.0, 8.5));
+        entity.velocity.store(Vector3::default());
+
+        living.travel_in_air(&mob);
+        assert!(entity.velocity.load().y < 0.0);
+        living.travel_in_air(&mob);
+        assert!(entity.on_ground.load(Ordering::Relaxed));
+        assert!(entity.vertical_collision.load(Ordering::Relaxed));
+        assert_eq!(entity.get_supporting_block_pos(), Some(floor));
+        assert!((entity.pos.load().y - 64.0).abs() < 1.0e-7);
+
+        entity.velocity.store(Vector3::new(0.0, 0.2, 0.0));
+        living.travel_in_air(&mob);
+        assert!(!entity.on_ground.load(Ordering::Relaxed));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn strafe_checks_live_collision_before_publishing_original_inputs() -> TestResult {
         use pumpkin_data::Block;
         use pumpkin_util::math::vector2::Vector2;
