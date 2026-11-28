@@ -1145,6 +1145,12 @@ impl VillagerEntity {
         }
     }
 
+    /// Replace a mod merchant's offers and refresh the current merchant screen, if any.
+    pub fn replace_offers_from_nbt(&self, offers_compound: &NbtCompound) {
+        self.set_offers_from_nbt(offers_compound);
+        self.notify_trading_player_offers_updated();
+    }
+
     pub fn open_trading_screen(&self, player: &Arc<Player>) {
         // Open the merchant screen and then send the current offers packet
         if let Some(sync_id) = player.open_handled_screen(self, None) {
