@@ -18,6 +18,7 @@ use pumpkin_data::attributes::Attributes;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 pub mod amphibious_node_evaluator;
 pub mod binary_heap;
@@ -39,6 +40,17 @@ pub struct PathFinder {
     max_visited_nodes: usize,
     open_set: BinaryHeap,
     neighbors_buf: Vec<Node>,
+    debug_until: Option<Instant>,
+    debug: Option<PathSearchDebug>,
+}
+
+/// Bounded observation of the last actual search, allocated only while watched.
+pub struct PathSearchDebug {
+    pub open: Vec<BlockPos>,
+    pub closed: Vec<BlockPos>,
+    pub visited: usize,
+    pub candidates: usize,
+    pub elapsed_micros: u64,
 }
 
 impl PathFinder {
@@ -48,6 +60,8 @@ impl PathFinder {
             max_visited_nodes,
             open_set: BinaryHeap::new(),
             neighbors_buf: Vec::with_capacity(32),
+            debug_until: None,
+            debug: None,
         }
     }
 
@@ -88,6 +102,8 @@ impl PathFinder {
     ) -> Option<Path> {
         self.open_set.clear();
         self.neighbors_buf.clear();
+        self.debug = None;
+        let started = self.debug_until.filter(|until| *until >= Instant::now()).map(|_| Instant::now());
         if targets.is_empty() {
             return None;
         }
@@ -177,6 +193,18 @@ impl PathFinder {
         }
 
         let all_nodes = &evaluator.base_mut().nodes;
+        if let Some(started) = started {
+            let elapsed_micros = started.elapsed().as_micros() as u64;
+            self.debug = Some(PathSearchDebug {
+                open: all_nodes.values().filter(|node| self.open_set.contains(*node))
+                    .take(512).map(|node| node.pos).collect(),
+                closed: all_nodes.values().filter(|node| node.closed)
+                    .take(512).map(|node| node.pos).collect(),
+                visited: count,
+                candidates: all_nodes.len(),
+                elapsed_micros,
+            });
+        }
 
         if reached_targets.is_empty() {
             target_entries
@@ -386,6 +414,7 @@ impl EvaluatorKind {
 /// Navigation methods run under their owning mob's navigator mutex.
 /// Implementations must not relock it or invoke callbacks that can acquire it.
 pub trait PathNavigationTrait: Send + Sync {
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> { None }
     fn set_progress(&mut self, goal: NavigatorGoal);
     fn set_speed(&mut self, speed: f64);
     fn get_speed_modifier(&self) -> f64;
@@ -488,6 +517,7 @@ pub struct PathNavigation {
     pub cuts_water_border_corners: bool,
     path_length_override: Option<f32>,
     path_finder: Option<PathFinder>,
+    debug_until: Option<Instant>,
     update_pathfinder_max_visited_nodes: bool,
     pub is_idle: AtomicBool,
 }
@@ -540,6 +570,7 @@ impl PathNavigation {
             cuts_water_border_corners: true,
             path_length_override: None,
             path_finder: None,
+            debug_until: None,
             update_pathfinder_max_visited_nodes: false,
             is_idle: AtomicBool::new(true),
         }
@@ -553,6 +584,17 @@ impl PathNavigation {
         self.has_pending_path = true;
         self.current_goal = Some(goal);
         self.reset_stuck_timeout();
+    }
+
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> {
+        let now = Instant::now();
+        let was_watched = self.debug_until.is_some_and(|until| until >= now);
+        let until = now + Duration::from_secs(2);
+        self.debug_until = Some(until);
+        let finder = self.path_finder.as_mut()?;
+        finder.debug_until = Some(until);
+        if !was_watched { finder.debug = None; }
+        finder.debug.as_ref()
     }
 
     pub const fn set_speed(&mut self, speed: f64) {
@@ -711,6 +753,7 @@ impl PathNavigation {
                 .floor() as usize,
             )
         });
+        finder.debug_until = self.debug_until;
         if self.update_pathfinder_max_visited_nodes {
             finder.set_max_visited_nodes(
                 (max_path_length * MAX_VISITED_NODES_MULTIPLIER).floor() as usize
@@ -1181,6 +1224,7 @@ impl GroundPathNavigation {
 }
 
 impl PathNavigationTrait for GroundPathNavigation {
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }
@@ -1433,6 +1477,7 @@ impl FlyingPathNavigation {
 }
 
 impl PathNavigationTrait for FlyingPathNavigation {
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }
@@ -1725,6 +1770,7 @@ impl WaterBoundPathNavigation {
 }
 
 impl PathNavigationTrait for WaterBoundPathNavigation {
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }
@@ -2025,6 +2071,7 @@ impl WallClimberNavigation {
 }
 
 impl PathNavigationTrait for WallClimberNavigation {
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.path_to_position = Some(BlockPos::floored_v(goal.destination));
         self.inner.set_progress(goal);
@@ -2296,6 +2343,7 @@ impl AmphibiousPathNavigation {
 }
 
 impl PathNavigationTrait for AmphibiousPathNavigation {
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }

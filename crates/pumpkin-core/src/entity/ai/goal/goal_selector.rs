@@ -18,6 +18,7 @@ struct GoalSlot {
 
 struct RegisteredGoal {
     type_id: TypeId,
+    debug_key: Option<u64>,
     priority: u8,
     registered: AtomicBool,
     running: AtomicBool,
@@ -138,9 +139,11 @@ pub struct GoalSelector {
 
 impl GoalSelector {
     pub fn add_goal<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
+        let debug_key = goal.debug_key();
         let goal = PrioritizedGoal::new(TypeId::of::<G>(), priority, goal);
         Arc::make_mut(&mut Self::lock(self).goals).push(Arc::new(RegisteredGoal {
             type_id: goal.type_id,
+            debug_key,
             priority,
             registered: AtomicBool::new(true),
             running: AtomicBool::new(false),
@@ -167,6 +170,15 @@ impl GoalSelector {
         for entry in self.retire_matching(|_| true) {
             entry.finish_retirement(mob);
         }
+    }
+
+    /// Copies registered mod goal states without borrowing or invoking their callbacks.
+    pub fn debug_goals(&self) -> Vec<(u64, u8, bool, Controls)> {
+        Self::snapshot(self).iter().filter_map(|entry| {
+            let key = entry.debug_key?;
+            entry.registered.load(Relaxed).then(|| (key, entry.priority,
+                entry.is_running(), entry.controls.load()))
+        }).take(128).collect()
     }
 
     fn retire_matching(
