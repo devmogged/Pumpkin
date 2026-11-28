@@ -31,6 +31,15 @@ pub struct ExperienceOrbEntity {
 }
 
 impl ExperienceOrbEntity {
+    /// Experience available to an eligible non-player collector after the spawn grace period.
+    pub fn pickup_value(&self) -> u32 {
+        if self.orb_age.load(Ordering::Relaxed) > 2 && self.entity.is_alive() {
+            self.amount
+        } else {
+            0
+        }
+    }
+
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
 

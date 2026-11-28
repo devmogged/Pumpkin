@@ -77,6 +77,11 @@ pub const fn to_goal_ticks(server_ticks: i32) -> i32 {
 }
 
 pub trait Goal: Send + Sync {
+    /// Optional stable registration key for opt-in native diagnostics.
+    fn debug_key(&self) -> Option<u64> {
+        None
+    }
+
     /// How should the `Goal` initially start?
     fn can_start(&mut self, _mob: &dyn Mob) -> bool {
         false
