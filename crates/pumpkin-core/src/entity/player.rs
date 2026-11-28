@@ -8451,6 +8451,10 @@ impl EntityBase for Player {
             let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
             self.request_teleport(position, yaw, pitch);
+            // The client may confirm without sending a position change.
+            if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
+                crate::world::chunker::update_position(&player);
+            }
             let entity = self.get_entity();
             let chunk_pos = entity.chunk_pos.load();
             entity.world.load().broadcast_to_chunk_except(
