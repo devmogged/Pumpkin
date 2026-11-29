@@ -25,7 +25,7 @@ pub fn update_locked_stack<S: AsMut<[ItemStack]> + ?Sized>(
         .is_some_and(update)
 }
 
-/// Like update_locked_stack, but fail on contention and publish only on success.
+/// Like `update_locked_stack`, but fail on contention and publish only on success.
 pub fn try_update_locked_stack<S: AsMut<[ItemStack]> + ?Sized>(
     stacks: &RwLock<S>,
     slot: usize,

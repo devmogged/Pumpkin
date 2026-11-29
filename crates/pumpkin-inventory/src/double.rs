@@ -41,6 +41,7 @@ impl DoubleInventory {
     /// Resolve a logical slot to the physical inventory that owns it.
     /// Separate wrappers around the same chest halves must not be treated as
     /// separate transaction participants.
+    #[must_use]
     pub fn physical_slot(&self, slot: usize) -> Option<(Arc<dyn Inventory>, usize)> {
         let (inventory, slot) = if slot < self.first.size() {
             (&self.first, slot)
@@ -50,11 +51,10 @@ impl DoubleInventory {
         if slot >= inventory.size() {
             return None;
         }
-        if let Some(double) = inventory.as_any().downcast_ref::<Self>() {
-            double.physical_slot(slot)
-        } else {
-            Some((inventory.clone(), slot))
-        }
+        inventory.as_any().downcast_ref::<Self>().map_or_else(
+            || Some((inventory.clone(), slot)),
+            |double| double.physical_slot(slot),
+        )
     }
 }
 
