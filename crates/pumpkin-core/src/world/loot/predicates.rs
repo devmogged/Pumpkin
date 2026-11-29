@@ -511,14 +511,15 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
                 let registered = pumpkin_data::content::state(state.id.as_u16());
                 expected.iter().all(|(key, expected)| {
                     let key = key.strip_prefix("minecraft:").unwrap_or(key);
-                    let actual = if let Some(registered) = registered {
-                        registered.properties.get(key).map(String::as_str)
-                    } else {
-                        block
-                            .property_values(state.id)
-                            .find(|property| property.key_str() == key)
-                            .map(|property| property.value_str())
-                    };
+                    let actual = registered.map_or_else(
+                        || {
+                            block
+                                .property_values(state.id)
+                                .find(|property| property.key_str() == key)
+                                .map(pumpkin_data::Property::value_str)
+                        },
+                        |registered| registered.properties.get(key).map(String::as_str),
+                    );
                     actual.is_some_and(|actual| {
                         if let Some(expected) = expected.as_str() {
                             return actual == expected;
