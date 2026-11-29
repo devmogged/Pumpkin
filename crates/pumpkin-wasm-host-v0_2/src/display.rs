@@ -483,7 +483,10 @@ impl HostBlockDisplayEntity for PluginHostState {
         &mut self,
         block_display: Resource<BlockDisplayEntity>,
     ) -> wasmtime::Result<u16> {
-        Ok(self.get(&block_display)?.get_block_state() as u16)
+        Ok(pumpkin_data::BlockStateId::runtime_or_air(
+            self.get(&block_display)?.get_block_state() as u32
+        )
+        .legacy_id())
     }
 
     fn set_block_state_id(
