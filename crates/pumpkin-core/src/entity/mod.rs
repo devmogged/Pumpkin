@@ -114,6 +114,7 @@ pub mod weak_slot;
 pub use lightning::LightningBoltEntity;
 
 pub(crate) mod combat;
+pub use combat::install_death_name_hook;
 pub mod predicate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
