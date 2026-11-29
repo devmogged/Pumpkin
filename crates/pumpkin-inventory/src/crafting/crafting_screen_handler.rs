@@ -19,7 +19,7 @@ use pumpkin_data::data_component_impl::DataComponentImpl;
 use std::any::Any;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::recipe_provider::{GenericRecipe, RecipeProvider};
 use super::recipes::{RecipeFinderScreenHandler, RecipeInputInventory};
@@ -61,6 +61,44 @@ pub fn enable_recipe_result_cycling() {
 
 pub(crate) fn recipe_result_cycling_enabled() -> bool {
     RECIPE_RESULT_CYCLING.load(Ordering::Acquire)
+}
+
+/// Finishes a matched datapack crafting recipe by its id, like a Java recipe class
+/// overriding `assemble` and `getRemainingItems`. `grid` holds every input slot
+/// in order. Returning false rejects the match.
+pub type CraftingFinisher =
+    fn(recipe_id: &str, grid: &[ItemStack], result: &mut RecipeResult) -> bool;
+
+static CRAFTING_FINISHER: OnceLock<CraftingFinisher> = OnceLock::new();
+
+/// Installs the process-wide finisher for datapack crafting recipes. Only the first call wins.
+pub fn set_crafting_finisher(finisher: CraftingFinisher) -> bool {
+    CRAFTING_FINISHER.set(finisher).is_ok()
+}
+
+fn finish_dynamic(
+    recipe: &OwnedCraftingRecipe,
+    inventory: &dyn RecipeInputInventory,
+    result: &mut RecipeResult,
+) -> bool {
+    let (
+        Some(finisher),
+        OwnedCraftingRecipe::Shaped {
+            recipe_id: Some(id),
+            ..
+        }
+        | OwnedCraftingRecipe::Shapeless {
+            recipe_id: Some(id),
+            ..
+        },
+    ) = (CRAFTING_FINISHER.get(), recipe)
+    else {
+        return true;
+    };
+    let grid: Vec<_> = (0..inventory.size())
+        .map(|slot| inventory.get_stack(slot))
+        .collect();
+    finisher(id, &grid, result)
 }
 
 /// The result slot in a crafting screen.
@@ -1204,7 +1242,7 @@ pub fn for_each_matching_crafting_recipe(
         let dynamic = provider.get_dynamic_recipes();
         for recipe in &dynamic {
             if let DynamicRecipe::Crafting(crafting) = recipe
-                && let Some(result) = recipe_matches(
+                && let Some(mut result) = recipe_matches(
                     GenericRecipe::Dynamic(crafting),
                     input_height,
                     input_width,
@@ -1213,6 +1251,7 @@ pub fn for_each_matching_crafting_recipe(
                     count,
                     inventory,
                 )
+                && finish_dynamic(crafting, inventory, &mut result)
             {
                 visited += 1;
                 if !on_match(GenericRecipe::Dynamic(crafting), result) {
