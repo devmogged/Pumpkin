@@ -244,6 +244,11 @@ impl Block {
 
     // state offset
     const fn state_offset(&self, id: BlockStateId) -> Option<u16> {
+        // Mixed-radix property slots describe contiguous vanilla states only.
+        // Registered custom states may be wide and noncontiguous.
+        if !id.is_vanilla() || !self.states[0].id.is_vanilla() {
+            return None;
+        }
         let offset = id.as_u16().wrapping_sub(self.states[0].id.as_u16());
         if (offset as usize) < self.states.len() {
             Some(offset)
@@ -294,7 +299,7 @@ impl Block {
     pub fn with_property(&self, id: BlockStateId, value: Property) -> Option<BlockStateId> {
         #[cfg(feature = "item")]
         if self.id.as_u16() >= BlockId::COUNT {
-            let entry = crate::content::state(id.as_u16())?;
+            let entry = crate::content::state(id.as_u32())?;
             if entry.block.id != self.id || !entry.properties.contains_key(value.key_str()) {
                 return None;
             }
@@ -334,7 +339,7 @@ impl Block {
     pub fn property_values(&self, id: BlockStateId) -> impl Iterator<Item = Property> {
         #[cfg(feature = "item")]
         let custom = (self.id.as_u16() >= BlockId::COUNT)
-            .then(|| crate::content::state(id.as_u16()))
+            .then(|| crate::content::state(id.as_u32()))
             .flatten()
             .filter(|entry| entry.block.id == self.id)
             .into_iter()
@@ -412,7 +417,7 @@ impl Block {
     pub fn has_property(&self, key: &str) -> bool {
         #[cfg(feature = "item")]
         if self.id.as_u16() >= BlockId::COUNT {
-            return crate::content::state(self.default_state.id.as_u16())
+            return crate::content::state(self.default_state.id.as_u32())
                 .is_some_and(|entry| entry.properties.contains_key(key));
         }
         self.property_slots
@@ -468,7 +473,7 @@ impl Block {
         if self.id.as_u16() >= BlockId::COUNT {
             let values: Vec<_> = self.property_values(id).collect();
             let transformed = transform_block_properties(self.name, &values, rotation, mirror);
-            let new_id = crate::content::state(id.as_u16())
+            let new_id = crate::content::state(id.as_u32())
                 .filter(|entry| entry.block.id == self.id)
                 .and_then(|entry| {
                     crate::content::state_from_properties(
