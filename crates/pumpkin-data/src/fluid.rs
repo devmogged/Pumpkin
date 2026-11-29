@@ -226,6 +226,10 @@ impl FlowingFluidProperties {
     #[must_use]
     #[inline]
     pub const fn from_state_id(id: BlockStateId, fluid: &Fluid) -> Option<Self> {
+        // Only vanilla flowing-fluid rows are represented by this arithmetic.
+        if !id.is_vanilla() {
+            return None;
+        }
         // flowing rows: ids descend from row 0
         let row = fluid.states[0]
             .block_state_id
