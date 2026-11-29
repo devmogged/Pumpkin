@@ -151,6 +151,14 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
     assert_eq!(first_id.as_u32(), 425982);
     assert!(second_id.as_u32() > first_id.as_u32() + 1);
     registry.install()?;
+    #[cfg(feature = "fluid")]
+    assert_eq!(
+        crate::fluid::FlowingFluidProperties::from_state_id(
+            first_id,
+            &crate::fluid::Fluid::FLOWING_WATER
+        ),
+        None
+    );
     assert_eq!(
         second_id.legacy_id(),
         Block::NOTE_BLOCK.default_state.id.as_u16()
