@@ -192,6 +192,38 @@ impl ItemRegistry {
             .filter(|&d| d > 0)
     }
 
+    pub(crate) fn pre_use_on_block(
+        stack: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+    ) -> BlockActionResult {
+        if stack.is_empty() || stack.item.id < Item::VANILLA_COUNT {
+            return BlockActionResult::Pass;
+        }
+        let Some(behaviour) = CONTENT_BEHAVIOUR.get() else {
+            return BlockActionResult::Pass;
+        };
+        let cooldown = stack.get_use_cooldown().cloned();
+        let cooldown_group = cooldown
+            .as_ref()
+            .and_then(|c| c.cooldown_group.clone())
+            .unwrap_or_else(|| stack.item.registry_key.to_string());
+        if player.is_on_cooldown(&cooldown_group) {
+            return BlockActionResult::Pass;
+        }
+        let result = behaviour.pre_use_on_block(stack, player, location, face, cursor_pos);
+        if matches!(
+            result,
+            BlockActionResult::Success | BlockActionResult::SuccessServer
+        ) && let Some(cooldown) = cooldown
+        {
+            player.start_cooldown(cooldown_group, (cooldown.seconds * 20.0) as i32);
+        }
+        result
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub fn use_on_block(
         &self,

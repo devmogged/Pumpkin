@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::item::registry::should_try_block_placement;
+use crate::item::registry::{ItemRegistry, should_try_block_placement};
 use pumpkin_data::block_properties::BlockProperties;
 
 impl JavaClient {
@@ -117,6 +117,20 @@ impl JavaClient {
         };
 
         let sneaking = player.get_entity().is_sneaking();
+
+        // Content items may intercept before either block interaction or sneak-use.
+        let pre_result =
+            ItemRegistry::pre_use_on_block(&mut item, player, position, face, cursor_pos);
+        if !should_try_block_placement(&pre_result) {
+            if pre_result.consumes_action() || !item.are_equal(&before) {
+                trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
+            }
+            if matches!(pre_result, BlockActionResult::SuccessServer) {
+                player.swing_hand(hand, true);
+            }
+            sync_used_hand_item(player, hand, slot_index, &before, item);
+            return Ok(());
+        }
 
         // Code based on the java class ServerPlayerInteractionManager
         if !(sneaking && (!held_item_empty || !off_hand_item_empty)) {
