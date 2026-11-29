@@ -152,6 +152,14 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
     assert!(second_id.as_u32() > first_id.as_u32() + 1);
     registry.install()?;
     assert_eq!(
+        second_id.legacy_id(),
+        Block::NOTE_BLOCK.default_state.id.as_u16()
+    );
+    assert_ne!(
+        u32::from(second_id.legacy_id()),
+        second_id.as_u32() & 0xffff
+    );
+    assert_eq!(
         Block::OAK_SLAB.property_index(first_id, PropertyKey::Waterlogged),
         None
     );
