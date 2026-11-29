@@ -81,6 +81,18 @@ pub trait ItemBehaviour: Send + Sync {
         false
     }
 
+    /// Offer a content item's click before the block's interaction. Pass continues normal dispatch.
+    fn pre_use_on_block(
+        &self,
+        _item: &mut ItemStack,
+        _player: &Player,
+        _location: BlockPos,
+        _face: BlockDirection,
+        _cursor_pos: Vector3<f32>,
+    ) -> BlockActionResult {
+        BlockActionResult::Pass
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn use_on_block(
         &self,
