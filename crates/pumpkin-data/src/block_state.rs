@@ -371,7 +371,7 @@ impl BlockStateId {
     #[inline]
     #[must_use]
     pub(crate) const unsafe fn new_unchecked(inner: u16) -> Self {
-        Self(inner)
+        Self(inner as u32)
     }
 
     #[inline]

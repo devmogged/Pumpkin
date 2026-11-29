@@ -114,6 +114,10 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
 
     let world = tempfile::tempdir()?;
     let file = world.path().join("registry.dat");
+    std::fs::write(
+        &file,
+        r#"{"blocks":{},"states":{"test:removed{}":425981},"items":{}}"#,
+    )?;
     let mut block = definition("test:property_block");
     block.states[0]
         .properties
@@ -144,8 +148,17 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
         .ok_or("missing block")?;
     let second_id = block.states[1].id;
     assert_eq!(block.default_state.id, first_id);
+    assert_eq!(first_id.as_u32(), 425982);
     assert!(second_id.as_u32() > first_id.as_u32() + 1);
     registry.install()?;
+    assert_eq!(
+        Block::OAK_SLAB.property_index(first_id, PropertyKey::Waterlogged),
+        None
+    );
+    assert_eq!(
+        block.property_index(first_id, PropertyKey::Waterlogged),
+        None
+    );
     assert!(block.has_property("waterlogged"));
     assert_eq!(
         block.get_property(first_id, PropertyKey::Waterlogged),
