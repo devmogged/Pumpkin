@@ -533,6 +533,11 @@ impl pumpkin_inventory::Inventory for BrewingStandBlockEntity {
     }
 
     fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
+        // Only bottle slots depend on current inventory contents. Reagent and
+        // fuel predicates must also work for callers holding the item lock.
+        if slot >= 3 {
+            return self.is_valid_slot_for_inventory(slot, stack, &[]);
+        }
         let items = self
             .items
             .read()
