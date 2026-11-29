@@ -127,6 +127,14 @@ impl NbtTag {
 
     /// Serializes the tag payload without writing its type ID.
     pub fn serialize_data<W: NbtWriteHelper>(self, w: &mut W) -> serializer::Result<()> {
+        self.serialize_data_with(w, false)
+    }
+
+    pub(crate) fn serialize_data_with<W: NbtWriteHelper>(
+        self,
+        w: &mut W,
+        sorted: bool,
+    ) -> serializer::Result<()> {
         match self {
             Self::End => {}
             Self::Byte(byte) => w.write_i8(byte)?,
@@ -165,11 +173,12 @@ impl NbtTag {
                     // Since tags in the same list tag must have the same type,
                     // we need to handle those of different tag types by
                     // wrapping them in `NbtCompound`s if needed.
-                    Self::wrap_tag_if_needed(list_element_id, nbt_tag).serialize_data(w)?;
+                    Self::wrap_tag_if_needed(list_element_id, nbt_tag)
+                        .serialize_data_with(w, sorted)?;
                 }
             }
             Self::Compound(compound) => {
-                compound.serialize_content(w)?;
+                compound.serialize_content_with(w, sorted)?;
             }
             Self::IntArray(int_array) => {
                 let len = int_array.len();

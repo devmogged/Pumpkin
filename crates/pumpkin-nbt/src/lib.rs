@@ -167,6 +167,17 @@ impl Nbt {
     /// Serializes this document using the Java Edition NBT representation.
     #[must_use]
     pub fn write(self) -> Bytes {
+        self.write_java(false)
+    }
+
+    /// Serializes like [`Self::write`] with compound keys sorted, so equal documents
+    /// always give equal bytes. Compound iteration order is otherwise unspecified.
+    #[must_use]
+    pub fn write_canonical(self) -> Bytes {
+        self.write_java(true)
+    }
+
+    fn write_java(self, sorted: bool) -> Bytes {
         let mut bytes = Vec::new();
         let mut writer = NbtWriteHelperJava::new(&mut bytes);
         if writer.write_u8(COMPOUND_ID).is_ok()
@@ -174,7 +185,7 @@ impl Nbt {
                 .serialize_data(&mut writer)
                 .is_ok()
         {
-            let _ = self.root_tag.serialize_content(&mut writer);
+            let _ = self.root_tag.serialize_content_with(&mut writer, sorted);
         }
 
         bytes.into()
