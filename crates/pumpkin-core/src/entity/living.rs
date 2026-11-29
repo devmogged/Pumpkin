@@ -28,7 +28,9 @@ use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
 use crate::entity::breath::DROWNING_INTERVAL;
-use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
+use crate::entity::combat::{
+    CombatRules, CombatTracker, FallLocation, death_name, knockback_after_resistance,
+};
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
@@ -110,6 +112,8 @@ pub struct LivingEntity {
     pub active_hand: std::sync::Mutex<Option<Hand>>,
     pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
     pub death_time: AtomicU8,
+    /// Number of ticks before a dead non-player entity is removed.
+    pub death_animation_ticks: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     /// The distance the entity has been falling.
@@ -506,6 +510,7 @@ impl LivingEntity {
             absorption: AtomicCell::new(0.0),
             fall_distance: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
+            death_animation_ticks: AtomicU8::new(20),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
             item_in_use: std::sync::Mutex::new(None),
@@ -2859,14 +2864,14 @@ impl LivingEntity {
         cause: Option<&dyn EntityBase>,
     ) -> TextComponent {
         let kill_credit = dyn_self.get_living_entity().and_then(Self::get_kill_credit);
-        let kill_credit_name = kill_credit.as_ref().map(|c| c.get_display_name());
+        let kill_credit_name = kill_credit.as_deref().map(death_name);
 
         if let Some(living) = dyn_self.get_living_entity() {
             let tracker = living
                 .combat_tracker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            return tracker.get_death_message(dyn_self.get_display_name(), kill_credit_name);
+            return tracker.get_death_message(death_name(dyn_self), kill_credit_name);
         }
 
         if let Some(cause) = cause
@@ -2875,23 +2880,23 @@ impl LivingEntity {
             TextComponent::translate_cross(
                 format!("death.attack.{}", damage_type.message_id),
                 format!("death.attack.{}", damage_type.message_id),
-                [dyn_self.get_display_name(), cause.get_display_name()],
+                [death_name(dyn_self), death_name(cause)],
             )
         } else if let Some(killer) = cause
             .or(source)
-            .map(|c| c.get_display_name())
+            .map(death_name)
             .or(kill_credit_name)
         {
             TextComponent::translate_cross(
                 format!("death.attack.{}.player", damage_type.message_id),
                 format!("death.attack.{}.player", damage_type.message_id),
-                [dyn_self.get_display_name(), killer],
+                [death_name(dyn_self), killer],
             )
         } else {
             TextComponent::translate_cross(
                 format!("death.attack.{}", damage_type.message_id),
                 format!("death.attack.{}", damage_type.message_id),
-                [dyn_self.get_display_name()],
+                [death_name(dyn_self)],
             )
         }
     }
@@ -3770,6 +3775,7 @@ impl LivingEntity {
         self.fall_distance.store(0f32);
         self.reset_current_impulse_context();
         self.death_time.store(0, Relaxed);
+        self.death_animation_ticks.store(20, Relaxed);
         self.entity.extinguish();
         self.entity.fire_ticks.store(0, Relaxed);
 
@@ -4746,9 +4752,10 @@ impl EntityBase for LivingEntity {
 
         // Only tick movement if the entity is alive. This prevents a dead "corpse"
         // from continuing to be simulated (accumulating fall_distance/velocity).
-        // We allow movement during death animation (20 ticks) so knockback is applied.
+        // We allow movement during death animation so knockback is applied.
         let is_alive = !self.dead.load(Relaxed) && self.health.load() > 0.0;
-        let in_death_animation = self.health.load() <= 0.0 && self.death_time.load(Relaxed) < 20;
+        let in_death_animation = self.health.load() <= 0.0
+            && self.death_time.load(Relaxed) < self.death_animation_ticks.load(Relaxed);
         if is_alive || in_death_animation {
             let _ = self.current_impulse_context_reset_grace_time.fetch_update(
                 Relaxed,
@@ -5105,7 +5112,9 @@ impl EntityBase for LivingEntity {
             // once the death animation finished; the death event (3) was already
             // broadcast in `on_death`. Sending it again here would restart the
             // client-side death animation.
-            if time >= 20 && !self.entity.removed.swap(true, Ordering::Relaxed) {
+            if time >= self.death_animation_ticks.load(Relaxed)
+                && !self.entity.removed.swap(true, Ordering::Relaxed)
+            {
                 self.entity.world.load().send_entity_status(
                     &self.entity,
                     EntityStatus::Poof,

@@ -20,6 +20,21 @@ use crate::{
 
 use crate::net::ClientPlatform;
 
+type DeathNameHook = fn(&dyn EntityBase) -> Option<pumpkin_util::text::TextComponent>;
+static DEATH_NAME_HOOK: std::sync::OnceLock<DeathNameHook> = std::sync::OnceLock::new();
+
+/// Install the embedder's display name resolver for combat attribution.
+pub fn install_death_name_hook(hook: DeathNameHook) -> bool {
+    DEATH_NAME_HOOK.set(hook).is_ok()
+}
+
+pub(super) fn death_name(entity: &dyn EntityBase) -> pumpkin_util::text::TextComponent {
+    DEATH_NAME_HOOK
+        .get()
+        .and_then(|hook| hook(entity))
+        .unwrap_or_else(|| entity.get_display_name())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttackType {
     Knockback,
@@ -413,7 +428,7 @@ impl CombatTracker {
 
         let attacker = cause.or(source);
         let attacker_id = attacker.map(|e| e.get_entity().entity_id);
-        let attacker_name = attacker.map(super::EntityBase::get_display_name);
+        let attacker_name = attacker.map(death_name);
         let attacker_is_living = attacker.is_some_and(|e| e.get_living_entity().is_some());
         let attacker_is_player = attacker.is_some_and(|e| {
             e.get_entity().entity_type == &pumpkin_data::entity::EntityType::PLAYER
