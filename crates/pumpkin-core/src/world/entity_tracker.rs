@@ -793,6 +793,9 @@ impl TrackedEntity {
 
             if let Ok(effects_guard) = living.active_effects.try_lock() {
                 for effect in effects_guard.values() {
+                    if crate::entity::effect::is_custom_effect(effect.effect_type) {
+                        continue;
+                    }
                     let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
                         self.entity_id,
                         effect,

@@ -7016,6 +7016,9 @@ impl Player {
      * It won't be tracked on the server.
      */
     pub fn send_effect(&self, effect: &Effect) {
+        if crate::entity::effect::is_custom_effect(effect.effect_type) {
+            return;
+        }
         let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
             self.entity_id(),
             effect,
@@ -7026,6 +7029,9 @@ impl Player {
     }
 
     pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
+        if crate::entity::effect::is_custom_effect(effect_type) {
+            return self.living_entity.remove_effect(effect_type);
+        }
         let effect_id = VarInt(i32::from(effect_type.id));
         self.try_send_client_packet(
             &pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
@@ -7052,6 +7058,10 @@ impl Player {
             .collect();
         for effect in effects {
             effect_list.push(effect);
+            succeeded = true;
+            if crate::entity::effect::is_custom_effect(effect) {
+                continue;
+            }
             let effect_id = VarInt(i32::from(effect.id));
             self.try_send_client_packet(
                 &pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
@@ -7059,7 +7069,6 @@ impl Player {
                     effect_id,
                 ),
             );
-            succeeded = true;
         }
 
         // Need to remove effects afterward here because there would be a deadlock if this is done in the for loop.
