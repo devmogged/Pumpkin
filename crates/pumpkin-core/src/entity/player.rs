@@ -6925,6 +6925,26 @@ impl Player {
         result
     }
 
+    /// Read the spendable experience balance under the same lock as all writers.
+    pub fn experience_balance(&self) -> Option<i32> {
+        let _guard = self.experience_mutation.lock().ok()?;
+        experience::checked_balance(
+            self.experience_level.load(Ordering::Relaxed),
+            self.experience_points.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Exact, live point exchange. No Mending, creative exemption or plugin-adjusted
+    /// amount: those would change the amount transferred to the other participant.
+    pub fn compare_experience_balance(&self, expected: i32, delta: i32) -> bool {
+        if delta == 0 {
+            return self.experience_balance() == Some(expected);
+        }
+        self.update_experience(|level, _, points| {
+            experience::compare_balance(level, points, expected, delta)
+        })
+    }
+
     /// Sets the player's experience level directly.
     pub fn set_experience_level(&self, new_level: i32, keep_progress: bool) {
         self.update_experience(|level, progress, points| {
