@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use pumpkin_data::tag::{RegistryKey, get_tag_ids};
-use pumpkin_data::{Block, BlockStateId, Property, PropertyLookupError, content, translation};
+use pumpkin_data::{Block, BlockStateId, Property, content, translation};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::identifier::Identifier;
@@ -11,7 +11,7 @@ use crate::argument_types::FromStringReader;
 use crate::argument_types::argument_type::{ArgumentType, JavaClientArgumentType};
 use crate::argument_types::block::{
     ERROR_DUPLICATE_PROPERTY, ERROR_EXPECTED_VALUE, ERROR_UNCLOSED_PROPERTIES, parse_nbt_compound,
-    read_block, read_block_input, read_block_properties,
+    read_block, read_block_input, read_custom_block_properties,
 };
 use crate::argument_types::nbt_path::compare_nbt;
 use crate::context::command_context::CommandContext;
@@ -254,24 +254,7 @@ fn parse_concrete_predicate(
     }
 
     let properties = if reader.peek() == Some('[') {
-        let states = || {
-            block
-                .states
-                .iter()
-                .filter_map(|state| content::state(state.id.as_u32()))
-        };
-        read_block_properties(
-            reader,
-            &id,
-            |key| states().any(|state| state.properties.contains_key(key)),
-            |(key, _): &(String, String)| key,
-            |key, value| {
-                states()
-                    .any(|state| state.properties.get(key).is_some_and(|v| v == value))
-                    .then(|| (key.to_owned(), value.to_owned()))
-                    .ok_or(PropertyLookupError::InvalidValue)
-            },
-        )?
+        read_custom_block_properties(reader, block, &id)?
     } else {
         Vec::new()
     };

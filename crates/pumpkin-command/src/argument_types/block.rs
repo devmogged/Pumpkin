@@ -1,4 +1,4 @@
-use pumpkin_data::{Block, BlockStateId, Property, PropertyLookupError, translation};
+use pumpkin_data::{Block, BlockStateId, Property, PropertyLookupError, content, translation};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
@@ -57,6 +57,7 @@ pub struct BlockInput {
     pub block: &'static Block,
     pub state_id: BlockStateId,
     pub defined_properties: Vec<Property>,
+    custom_properties: Vec<(String, String)>,
     pub nbt: Option<NbtCompound>,
 }
 
@@ -72,6 +73,7 @@ impl BlockInput {
             block,
             state_id,
             defined_properties,
+            custom_properties: Vec::new(),
             nbt,
         }
     }
@@ -80,6 +82,10 @@ impl BlockInput {
     pub fn overwrite_defined_properties(&self, state_id: BlockStateId) -> BlockStateId {
         if state_id == self.state_id {
             return state_id;
+        }
+        if !self.custom_properties.is_empty() {
+            return resolve_custom_state(self.block, state_id, &self.custom_properties)
+                .unwrap_or(self.state_id);
         }
         self.block
             .apply_properties(state_id, &self.defined_properties)
@@ -227,6 +233,33 @@ pub(crate) fn read_block_input(
     id: &str,
     allow_nbt: bool,
 ) -> Result<BlockInput, CommandSyntaxError> {
+    if reader.peek() == Some('[') && content::state(block.default_state.id.as_u32()).is_some() {
+        let custom_properties = read_custom_block_properties(reader, block, id)?;
+        let mut state_id = block.default_state.id;
+        if let Some((key, value)) = custom_properties.last() {
+            state_id =
+                resolve_custom_state(block, state_id, &custom_properties).ok_or_else(|| {
+                    ERROR_INVALID_VALUE.create(
+                        reader,
+                        TextComponent::text(id.to_owned()),
+                        TextComponent::text(value.clone()),
+                        TextComponent::text(key.clone()),
+                    )
+                })?;
+        }
+        return Ok(BlockInput {
+            block,
+            state_id,
+            defined_properties: Vec::new(),
+            custom_properties,
+            nbt: if allow_nbt {
+                parse_nbt_compound(reader)?
+            } else {
+                None
+            },
+        });
+    }
+
     let defined_properties = if reader.peek() == Some('[') {
         read_block_properties(
             reader,
@@ -247,6 +280,55 @@ pub(crate) fn read_block_input(
     };
 
     Ok(BlockInput::new(block, state_id, defined_properties, nbt))
+}
+
+pub(crate) fn read_custom_block_properties(
+    reader: &mut StringReader,
+    block: &Block,
+    id: &str,
+) -> Result<Vec<(String, String)>, CommandSyntaxError> {
+    let states = || {
+        block
+            .states
+            .iter()
+            .filter_map(|state| content::state(state.id.as_u32()))
+    };
+    read_block_properties(
+        reader,
+        id,
+        |key| states().any(|state| state.properties.contains_key(key)),
+        |(key, _): &(String, String)| key,
+        |key, value| {
+            states()
+                .any(|state| state.properties.get(key).is_some_and(|v| v == value))
+                .then(|| (key.to_owned(), value.to_owned()))
+                .ok_or(PropertyLookupError::InvalidValue)
+        },
+    )
+}
+
+fn resolve_custom_state(
+    block: &Block,
+    base: BlockStateId,
+    overrides: &[(String, String)],
+) -> Option<BlockStateId> {
+    let entry = content::state(base.as_u32()).filter(|state| state.block.id == block.id)?;
+    if !overrides
+        .iter()
+        .all(|(key, _)| entry.properties.contains_key(key))
+    {
+        return None;
+    }
+    content::state_from_properties(
+        block,
+        entry.properties.iter().map(|(key, base_value)| {
+            let value = overrides
+                .iter()
+                .find_map(|(name, value)| (name == key).then_some(value))
+                .unwrap_or(base_value);
+            (key.as_str(), value.as_str())
+        }),
+    )
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
