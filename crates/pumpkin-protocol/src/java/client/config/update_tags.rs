@@ -12,8 +12,8 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 #[java_packet(UPDATE_TAGS)]
 pub struct CUpdateTags<'a> {
+    block_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
     item_tags: Option<&'a BTreeMap<String, Vec<u16>>>,
-    climbable_carriers: &'a [u16],
     pub tags: &'a [pumpkin_data::tag::RegistryKey],
 }
 
@@ -22,14 +22,14 @@ impl<'a> CUpdateTags<'a> {
     pub const fn new(tags: &'a [RegistryKey]) -> Self {
         Self {
             tags,
+            block_tags: None,
             item_tags: None,
-            climbable_carriers: &[],
         }
     }
 
     #[must_use]
-    pub const fn with_climbable_carriers(mut self, ids: &'a [u16]) -> Self {
-        self.climbable_carriers = ids;
+    pub const fn with_block_tags(mut self, tags: &'a BTreeMap<String, Vec<u16>>) -> Self {
+        self.block_tags = Some(tags);
         self
     }
 
@@ -56,9 +56,13 @@ impl ClientPacket for CUpdateTags<'_> {
         write.write_list(&valid_keys, |p, &registry_key| {
             p.write_string(&format!("minecraft:{}", registry_key.identifier_string()))?;
 
-            if registry_key == RegistryKey::Item
-                && *version >= JavaMinecraftVersion::V_26_3
-                && let Some(tags) = self.item_tags.filter(|tags| !tags.is_empty())
+            let resolved = match registry_key {
+                RegistryKey::Block => self.block_tags,
+                RegistryKey::Item => self.item_tags,
+                _ => None,
+            };
+            if *version >= JavaMinecraftVersion::V_26_3
+                && let Some(tags) = resolved.filter(|tags| !tags.is_empty())
             {
                 p.write_var_int(&VarInt(tags.len() as i32))?;
                 for (key, ids) in tags {
@@ -81,21 +85,7 @@ impl ClientPacket for CUpdateTags<'_> {
             for (key, values) in values.entries() {
                 // This is technically a `ResourceLocation` but same thing
                 p.write_string_bounded(key, u16::MAX as usize)?;
-                if registry_key == RegistryKey::Block
-                    && *key == pumpkin_data::tag::Block::MINECRAFT_CLIMBABLE.2
-                    && *version >= JavaMinecraftVersion::V_26_3
-                    && !self.climbable_carriers.is_empty()
-                {
-                    let mut ids = values.1.to_vec();
-                    for &id in self.climbable_carriers {
-                        if !ids.contains(&id) {
-                            ids.push(id);
-                        }
-                    }
-                    p.write_list(&ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
-                } else {
-                    p.write_list(values.1, |p, &id| p.write_var_int(&VarInt::from(id)))?;
-                }
+                p.write_list(values.1, |p, &id| p.write_var_int(&VarInt::from(id)))?;
             }
 
             Ok(())
@@ -110,38 +100,38 @@ mod tests {
     use pumpkin_data::BlockId;
 
     #[test]
-    fn adds_only_projected_ids_to_the_climbable_tag() -> Result<(), Box<dyn std::error::Error>> {
+    fn writes_resolved_block_tags_to_the_client() -> Result<(), Box<dyn std::error::Error>> {
         let carrier = BlockId::WAXED_COPPER_TRAPDOOR.as_u16();
+        let block_tags = BTreeMap::from([
+            ("example:empty".to_owned(), vec![]),
+            (
+                "example:mineable".to_owned(),
+                vec![BlockId::CACTUS.as_u16()],
+            ),
+            (
+                "minecraft:climbable".to_owned(),
+                vec![BlockId::LADDER.as_u16(), carrier],
+            ),
+        ]);
         let keys = [RegistryKey::Block];
         let mut packet = Vec::new();
         CUpdateTags::new(&keys)
-            .with_climbable_carriers(&[carrier, carrier])
+            .with_block_tags(&block_tags)
             .write_packet_data(&mut packet, &JavaMinecraftVersion::V_26_3)?;
 
         let mut input = packet.as_slice();
         assert_eq!(input.get_var_int()?.0, 1);
         assert_eq!(&*input.get_str()?, "minecraft:block");
         let count = input.get_var_int()?.0;
-        let mut found = false;
+        assert_eq!(count as usize, block_tags.len());
         for _ in 0..count {
             let name = input.get_str()?;
             let size = input.get_var_int()?.0;
             let values: Vec<_> = (0..size)
-                .map(|_| input.get_var_int().map(|value| value.0))
+                .map(|_| input.get_var_int().map(|value| value.0 as u16))
                 .collect::<Result<_, _>>()?;
-            if &*name == "minecraft:climbable" {
-                assert!(values.contains(&i32::from(BlockId::LADDER.as_u16())));
-                assert_eq!(
-                    values
-                        .iter()
-                        .filter(|&&id| id == i32::from(carrier))
-                        .count(),
-                    1
-                );
-                found = true;
-            }
+            assert_eq!(block_tags.get(&*name), Some(&values));
         }
-        assert!(found);
         assert!(input.is_empty());
         Ok(())
     }

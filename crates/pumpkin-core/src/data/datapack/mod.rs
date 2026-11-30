@@ -593,6 +593,32 @@ impl DatapackManager {
         })
     }
 
+    /// Client-visible block tags keep their names even when all members are native blocks.
+    pub(crate) fn network_block_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {
+        use pumpkin_data::{BlockId, content::client_climbable_carriers, tag};
+
+        let mut tags = self.worldgen_block_tags();
+        for ids in tags.values_mut() {
+            ids.retain(|&id| id < BlockId::COUNT);
+        }
+        let carriers = client_climbable_carriers();
+        if !carriers.is_empty() {
+            if tags.is_empty() {
+                tags = tag::get_latest_map(tag::RegistryKey::Block)
+                    .entries()
+                    .map(|(&name, value)| (name.to_owned(), value.1.to_vec()))
+                    .collect();
+            }
+            let ids = tags
+                .entry(tag::Block::MINECRAFT_CLIMBABLE.2.to_owned())
+                .or_default();
+            ids.extend_from_slice(carriers);
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        tags
+    }
+
     fn worldgen_tags(
         &self,
         category: &str,
@@ -3633,6 +3659,34 @@ mod tests {
                 "trade rebalance must load loot tables"
             );
         }
+    }
+
+    #[test]
+    fn resolves_nested_block_tags_for_login() {
+        use super::tag_loader::DynamicTagEntry;
+        use pumpkin_data::BlockId;
+
+        let manager = DatapackManager::new();
+        let name = "example:mineable";
+        let member = "example:cactus";
+        {
+            let mut tags = manager.tags.write().unwrap();
+            let blocks = tags.entry("block".to_owned()).or_default();
+            for (name, value) in [(name, "#example:cactus"), (member, "minecraft:cactus")] {
+                blocks.insert(
+                    name.to_owned(),
+                    DynamicTagEntry {
+                        id: name.to_owned(),
+                        values: vec![value.to_owned()],
+                        replace: false,
+                    },
+                );
+            }
+        }
+
+        let client_tags = manager.network_block_tags();
+        assert_eq!(client_tags[name], [BlockId::CACTUS.as_u16()]);
+        assert!(client_tags["minecraft:climbable"].contains(&BlockId::LADDER.as_u16()));
     }
 
     #[test]
