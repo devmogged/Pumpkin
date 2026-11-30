@@ -12,7 +12,7 @@ use pumpkin_protocol::bedrock::client::CUpdateBlock;
 use pumpkin_protocol::java::client::play::CBlockUpdate;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::resource_location::ToResourceLocation;
-use pumpkin_world::generation::structure::template::{BlockStateResolver, PaletteEntry};
+use pumpkin_world::block::BlockStateCodec;
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::{Arc, Mutex, atomic::Ordering};
@@ -36,20 +36,14 @@ const TIME_OUT_OF_WORLD: i32 = 100;
 const TIME_MAX: i32 = 600;
 
 fn state_to_nbt(state_id: BlockStateId) -> NbtCompound {
-    let block = Block::from_state_id(state_id);
-    let properties = block
-        .properties(state_id)
-        .map(|props| props.to_props())
-        .unwrap_or_default();
-    PaletteEntry::with_properties(block.to_resource_location(), properties).to_nbt_compound()
+    BlockStateCodec::state_to_nbt(state_id)
 }
 
 /// Vanilla falls back to sand when `BlockState` is missing or unknown.
 fn state_from_nbt(nbt: &NbtCompound) -> BlockStateId {
     nbt.get_compound("BlockState")
-        .and_then(|state| PaletteEntry::from_nbt_compound(state).ok())
-        .and_then(|entry| BlockStateResolver::resolve_simple(&entry))
-        .map_or(Block::SAND.default_state.id, |state| state.id)
+        .and_then(BlockStateCodec::state_from_nbt)
+        .unwrap_or(Block::SAND.default_state.id)
 }
 
 pub struct FallingEntity {
@@ -88,6 +82,40 @@ impl FallingEntity {
         position: BlockPos,
         block_state: BlockStateId,
     ) -> Option<Arc<Self>> {
+        // Scaffolding can supply a recomputed falling state.
+        let observed = world.get_block_state_id(&position);
+        Self::replace_spawn_if(world, position, block_state, observed)
+    }
+
+    /// Transition an exact loaded, unsupported block into a native falling entity.
+    /// Vanilla block entities and nonempty custom block entities are excluded:
+    /// a falling block must not silently discard a machine's saved data.
+    pub fn fall_exact(
+        world: &Arc<World>,
+        position: BlockPos,
+        expected: BlockStateId,
+    ) -> Option<Arc<Self>> {
+        let state = expected.to_state();
+        if state.is_air()
+            || (state.is_liquid() && !state.is_waterlogged())
+            || (state.has_block_entity() && expected.is_vanilla())
+            || world.get_block_state_id_if_loaded(&position) != Some(expected)
+        {
+            return None;
+        }
+        let below = world.get_block_state_id_if_loaded(&position.down())?;
+        if !FallingBlock::can_fall_through(below.to_state(), below.to_block()) {
+            return None;
+        }
+        Self::replace_spawn_if(world, position, expected, expected)
+    }
+
+    fn replace_spawn_if(
+        world: &Arc<World>,
+        position: BlockPos,
+        block_state: BlockStateId,
+        observed: BlockStateId,
+    ) -> Option<Arc<Self>> {
         let block = Block::from_state_id(block_state);
         // Vanilla copies the state with `WATERLOGGED` cleared onto the entity.
         // `None` means the state has no water to clear.
@@ -101,9 +129,6 @@ impl FallingEntity {
             Block::AIR.default_state.id
         };
 
-        // `block_state` can differ from the world's (scaffolding passes its recomputed state), so the
-        // write below compares against the cell as it was before the event.
-        let observed = world.get_block_state_id(&position);
         let spawn_pos = position.0.to_f64().add_raw(0.5, 0.0, 0.5);
         let entity = Entity::new(world.clone(), spawn_pos, &EntityType::FALLING_BLOCK);
         if world.cancelled_by_plugin(|| {
@@ -114,6 +139,18 @@ impl FallingEntity {
             )
         }) {
             return None;
+        }
+
+        // Every registered custom block has a host-managed block entity, even
+        // stateless blocks such as corium. Allow the empty storage wrapper,
+        // but do not move arbitrary inventories or other persistent machines.
+        if !block_state.is_vanilla() && block_state.to_state().has_block_entity() {
+            let stored = world.get_block_entity(&position)?;
+            let mut data = NbtCompound::new();
+            stored.write_nbt(&mut data);
+            if !data.child_tags.is_empty() {
+                return None;
+            }
         }
 
         // An event handler may have run long enough for another task to change the source block.
