@@ -107,7 +107,13 @@ pub trait ItemBehaviour: Send + Sync {
         BlockActionResult::Pass
     }
 
-    fn use_on_entity(&self, _item: &mut ItemStack, _player: &Player, _entity: Arc<dyn EntityBase>) {
+    fn use_on_entity(
+        &self,
+        _item: &mut ItemStack,
+        _player: &Player,
+        _entity: Arc<dyn EntityBase>,
+    ) -> bool {
+        false
     }
 
     /// Adjust the damage of a direct player melee hit before the target applies its defenses.
