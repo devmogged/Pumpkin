@@ -19,11 +19,15 @@ use pumpkin_util::math::{
 };
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::world::BlockAccessor;
-use rand::seq::SliceRandom;
+use rand::{RngExt, seq::SliceRandom};
 use rustc_hash::FxHashSet;
 
 use crate::{
-    block::{ExplodeArgs, collect_loot},
+    block::{
+        ExplodeArgs,
+        blocks::fire::{FireBlockBase, fire::FireBlock},
+        collect_loot,
+    },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
@@ -350,7 +354,7 @@ impl BlockAccessor for ExplosionChunks<'_> {
 /// How a block slows a ray down.
 #[derive(Clone, Copy)]
 enum RayResistance {
-    /// Air without fluid: the ray only pays its step and never explodes it.
+    /// Air without fluid: the ray only pays its step; collect for fire-enabled blasts.
     Empty,
     /// A block the calculator gives no resistance: free, but it can explode.
     Free,
@@ -382,6 +386,7 @@ pub struct Explosion<'a> {
     large_particle: Particle,
     sound: Sound,
     from_wind_charge: bool,
+    fire: bool,
 }
 
 impl<'a> Explosion<'a> {
@@ -401,7 +406,15 @@ impl<'a> Explosion<'a> {
             large_particle: Particle::ExplosionEmitter,
             sound: Sound::EntityGenericExplode,
             from_wind_charge: false,
+            fire: false,
         }
+    }
+
+    /// Vanilla ServerExplosion's fire flag, independent of block interaction.
+    #[must_use]
+    pub const fn with_fire(mut self, fire: bool) -> Self {
+        self.fire = fire;
+        self
     }
 
     #[must_use]
@@ -610,7 +623,7 @@ impl<'a> Explosion<'a> {
                             self.explosion_cell(world, blocks, calc, block_pos)
                         });
 
-                        if !matches!(cell.resistance, RayResistance::Empty) {
+                        if self.fire || !matches!(cell.resistance, RayResistance::Empty) {
                             if let RayResistance::Resists(resistance) = cell.resistance {
                                 h -= (resistance + 0.3) * 0.3;
                             }
@@ -962,7 +975,7 @@ impl<'a> Explosion<'a> {
         self.damage_entities(world, &chunks);
         drop(chunks);
 
-        match self.block_interaction {
+        let count = match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
             BlockInteraction::TriggerBlock => {
                 for pos in &blocks {
@@ -1042,9 +1055,40 @@ impl<'a> Explosion<'a> {
                 for (pos, stack) in drops {
                     world.drop_stack(&pos, stack);
                 }
-                // TODO: fire
                 blocks.len() as u32
             }
+        };
+        if self.fire {
+            Self::create_fire(world, &blocks);
+        }
+        count
+    }
+
+    /// Vanilla ServerExplosion.createFire: one roll per affected position,
+    /// after block interaction, only over solid-render support.
+    fn create_fire(world: &Arc<World>, blocks: &[BlockPos]) {
+        let mut rng = rand::rng();
+        for pos in blocks {
+            if rng.random_range(0..3) != 0 {
+                continue;
+            }
+            let Some(state) = world.get_block_state_id_if_loaded(pos) else {
+                continue;
+            };
+            if !state.to_state().is_air()
+                || !world
+                    .get_block_state_id_if_loaded(&pos.down())
+                    .is_some_and(BlockStateId::is_solid_render)
+            {
+                continue;
+            }
+            let block = FireBlockBase::get_fire_type(world, pos);
+            let fire = if block.id == Block::SOUL_FIRE.id {
+                block.default_state.id
+            } else {
+                FireBlock.get_state_for_position(world, &block, pos)
+            };
+            world.set_block_state_if(pos, fire, BlockFlags::NOTIFY_ALL, |now| now == state);
         }
     }
 }
