@@ -1754,23 +1754,33 @@ impl LivingEntity {
         }
     }
 
+    fn apply_effect_modifiers(&self, effect: &Effect) {
+        for m in effect.effect_type.attribute_modifiers {
+            let op = match m.operation {
+                Operation::AddValue => ModifierOperation::Add,
+                Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
+                Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
+            };
+            let mod_inst = Modifier {
+                id: m.id.to_string(),
+                amount: m.base_value * (f64::from(effect.amplifier) + 1.),
+                operation: op,
+            };
+            self.update_attribute(m.attribute, |inst| {
+                if crate::entity::effect::is_custom_effect(effect.effect_type) {
+                    // Derive custom modifiers from the saved effect on load.
+                    // Removing a mod must not leave a permanent orphan modifier.
+                    inst.add_or_replace_modifier(mod_inst);
+                } else {
+                    inst.add_or_replace_permanent_modifier(mod_inst);
+                }
+            });
+        }
+    }
+
     fn refresh_effect(&self, effect: &Effect, added: bool) {
         if !effect.effect_type.attribute_modifiers.is_empty() {
-            for m in effect.effect_type.attribute_modifiers {
-                let op = match m.operation {
-                    Operation::AddValue => ModifierOperation::Add,
-                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-                };
-                let mod_inst = Modifier {
-                    id: m.id.to_string(),
-                    amount: m.base_value * (f64::from(effect.amplifier) + 1.),
-                    operation: op,
-                };
-                self.update_attribute(m.attribute, |inst| {
-                    inst.add_or_replace_permanent_modifier(mod_inst.clone());
-                });
-            }
+            self.apply_effect_modifiers(effect);
 
             let mut touched_attrs: Vec<pumpkin_data::attributes::Attributes> = Vec::new();
             for m in effect.effect_type.attribute_modifiers {
@@ -1805,6 +1815,9 @@ impl LivingEntity {
 
     /// `added` marks a newly added effect, which the client blends in.
     fn send_effect_update(&self, effect: &Effect, added: bool) {
+        if crate::entity::effect::is_custom_effect(effect.effect_type) {
+            return;
+        }
         let bedrock_event = if added {
             pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD
         } else {
@@ -1826,6 +1839,9 @@ impl LivingEntity {
     /// Vanilla `onEffectUpdated` reaches only the entity's own player
     /// (`ServerPlayer.onEffectUpdated`) and players riding it (`sendEffectToPassengers`).
     fn send_effect_to_self_and_passengers(&self, effect: &Effect) {
+        if crate::entity::effect::is_custom_effect(effect.effect_type) {
+            return;
+        }
         let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
             self.entity.entity_id,
             effect,
@@ -3349,7 +3365,7 @@ impl LivingEntity {
         }
     }
 
-    fn tick_effects(&self) {
+    fn tick_effects(&self, caller: Option<&dyn EntityBase>) {
         let effect_types: Vec<&'static StatusEffect> = {
             let Ok(effects) = self.active_effects.try_lock() else {
                 return;
@@ -3364,7 +3380,7 @@ impl LivingEntity {
         let mut effects_changed = false;
 
         for effect_type in effect_types {
-            let (mob_effect, amplifier, expired_before_tick) = {
+            let (mob_effect, amplifier, expired_before_tick, custom) = {
                 let effects = self
                     .active_effects
                     .lock()
@@ -3380,13 +3396,23 @@ impl LivingEntity {
                     };
                     let mob_effect = crate::entity::effect::get_mob_effect(effect_type)
                         .filter(|me| me.should_apply_effect_tick(tick_duration, effect.amplifier));
-                    (mob_effect, effect.amplifier, false)
+                    let custom = crate::entity::effect::is_custom_effect(effect_type)
+                        .then(|| effect.clone());
+                    (mob_effect, effect.amplifier, false, custom)
                 } else {
-                    (None, 0, true)
+                    (None, 0, true, None)
                 }
             };
 
             if expired_before_tick {
+                self.remove_effect(effect_type);
+                continue;
+            }
+
+            // Call outside both effect locks: callbacks may inspect or apply effects.
+            if let (Some(caller), Some(custom)) = (caller, custom)
+                && !crate::entity::effect::tick_custom_effect(caller, &custom)
+            {
                 self.remove_effect(effect_type);
                 continue;
             }
@@ -4098,6 +4124,11 @@ impl LivingEntity {
             .hidden_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let old_custom: Vec<_> = active_effects
+            .keys()
+            .copied()
+            .filter(|effect| crate::entity::effect::is_custom_effect(effect))
+            .collect();
         active_effects.clear();
         hidden_effects.clear();
         for (effect, hidden) in read_effects {
@@ -4109,6 +4140,20 @@ impl LivingEntity {
         drop(hidden_effects);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
+        let restored_custom: Vec<_> = active_effects
+            .values()
+            .filter(|effect| crate::entity::effect::is_custom_effect(effect.effect_type))
+            .cloned()
+            .collect();
+        drop(active_effects);
+        for effect in old_custom {
+            for modifier in effect.attribute_modifiers {
+                self.update_attribute(modifier.attribute, |inst| inst.remove_modifier(modifier.id));
+            }
+        }
+        for effect in restored_custom {
+            self.apply_effect_modifiers(&effect);
+        }
     }
 
     // Restore related fields in their existing load order.
@@ -5050,7 +5095,7 @@ impl EntityBase for LivingEntity {
             self.on_changed_block(caller, current_block_pos);
         }
 
-        self.tick_effects();
+        self.tick_effects(Some(caller));
 
         let remaining_use_ticks = self.item_use_time.load(Ordering::Relaxed);
         if remaining_use_ticks > 0 {
@@ -6971,7 +7016,7 @@ mod player_wall_tests {
         let mut states = Vec::new();
         for entity in [&living, &restored] {
             for _ in 0..200 {
-                entity.tick_effects();
+                entity.tick_effects(None);
             }
             states.push(
                 entity
@@ -6980,7 +7025,7 @@ mod player_wall_tests {
             );
         }
         for _ in 0..100 {
-            living.tick_effects();
+            living.tick_effects(None);
         }
         let expired = !living.has_effect(&StatusEffect::REGENERATION);
         world.level.shutdown().await;
@@ -7051,7 +7096,7 @@ mod player_wall_tests {
             living.health.load(),
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
         );
-        living.tick_effects();
+        living.tick_effects(None);
         let after_tick = (
             living.health.load(),
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
@@ -7059,7 +7104,7 @@ mod player_wall_tests {
 
         living.add_effect(effect(&StatusEffect::ABSORPTION, 2400));
         living.set_absorption(0.0);
-        living.tick_effects();
+        living.tick_effects(None);
         let absorption_left = living.has_effect(&StatusEffect::ABSORPTION);
         world.level.shutdown().await;
 

@@ -21,7 +21,9 @@ use pumpkin_protocol::codec::{var_int::VarInt, var_ulong::VarULong};
 use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::{OnceLock, RwLock};
 use tracing::warn;
 
 use crate::entity::EntityBase;
@@ -29,6 +31,68 @@ use crate::entity::living::LivingEntity;
 use crate::entity::player::Player;
 use crate::entity::{NBTStorage, NBTStorageInit};
 use crate::world::World;
+
+// Native custom effects share the normal living-effect state machine, but
+// their internal identifiers are never part of a stock client's registry.
+const CUSTOM_EFFECT_START: u8 = 128;
+static CUSTOM_EFFECTS: OnceLock<RwLock<BTreeMap<&'static str, &'static StatusEffect>>> =
+    OnceLock::new();
+type CustomEffectTick = fn(&dyn EntityBase, &Effect) -> bool;
+static CUSTOM_EFFECT_TICK: OnceLock<CustomEffectTick> = OnceLock::new();
+
+pub fn install_custom_effect_tick(hook: CustomEffectTick) -> bool {
+    CUSTOM_EFFECT_TICK.set(hook).is_ok()
+}
+
+pub const fn is_custom_effect(effect: &StatusEffect) -> bool {
+    effect.id >= CUSTOM_EFFECT_START
+}
+
+pub fn custom_effect_capacity() -> usize {
+    128 - CUSTOM_EFFECTS.get().map_or(0, |effects| {
+        effects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    })
+}
+
+pub fn resolve_status_effect(name: &str) -> Option<&'static StatusEffect> {
+    StatusEffect::from_name(name.strip_prefix("minecraft:").unwrap_or(name)).or_else(|| {
+        CUSTOM_EFFECTS
+            .get()?
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(name)
+            .copied()
+    })
+}
+
+/// Install a server-only definition before entities are loaded. The registry
+/// allocates an internal ID; persistent identity is the namespaced string.
+pub fn register_custom_effect(mut definition: StatusEffect) -> Option<&'static StatusEffect> {
+    let mut effects = CUSTOM_EFFECTS
+        .get_or_init(RwLock::default)
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !definition.minecraft_name.contains(':')
+        || definition.minecraft_name.starts_with("minecraft:")
+        || effects.contains_key(definition.minecraft_name)
+        || definition.instantaneous
+    {
+        return None;
+    }
+    definition.id = CUSTOM_EFFECT_START.checked_add(u8::try_from(effects.len()).ok()?)?;
+    let definition: &'static StatusEffect = Box::leak(Box::new(definition));
+    effects.insert(definition.minecraft_name, definition);
+    Some(definition)
+}
+
+pub(crate) fn tick_custom_effect(caller: &dyn EntityBase, effect: &Effect) -> bool {
+    CUSTOM_EFFECT_TICK
+        .get()
+        .is_none_or(|hook| hook(caller, effect))
+}
 
 pub trait MobEffect: Send + Sync {
     /// Returns true if `apply_effect_tick` should be called for the current tick and duration.
@@ -271,7 +335,7 @@ impl NBTStorageInit for Effect {
             warn!("Unable to read effect. Effect id is not present");
             return None;
         };
-        let Some(effect_type) = StatusEffect::from_minecraft_name(effect_id) else {
+        let Some(effect_type) = resolve_status_effect(effect_id) else {
             warn!("Unable to read effect. Unknown effect type: {effect_id}");
             return None;
         };
@@ -285,6 +349,47 @@ mod tests {
     use super::{
         poison::PoisonMobEffect, regeneration::RegenerationMobEffect, wither::WitherMobEffect,
     };
+
+    #[test]
+    fn custom_effect_nbt_uses_name_not_internal_wire_id() {
+        use super::*;
+        let definition = StatusEffect {
+            minecraft_name: "fixture:custom_effect_nbt",
+            id: 0,
+            category: pumpkin_data::effect::MobEffectCategory::Harmful,
+            color: 0x48f542,
+            translation_key: "effect.fixture.custom_effect_nbt",
+            attribute_modifiers: &[],
+            instantaneous: false,
+            apply_sound: None,
+            fade_in_ticks: 0,
+            fade_out_ticks: 0,
+            fade_out_threshold_ticks: 0,
+        };
+        let registered = register_custom_effect(definition.clone()).unwrap();
+        assert!(is_custom_effect(registered));
+        assert!(register_custom_effect(definition).is_none());
+        assert_eq!(
+            resolve_status_effect("minecraft:slowness"),
+            Some(&StatusEffect::SLOWNESS)
+        );
+        let effect = Effect {
+            effect_type: registered,
+            duration: 400,
+            amplifier: 2,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        };
+        let mut nbt = NbtCompound::new();
+        effect.write_nbt(&mut nbt);
+        assert_eq!(nbt.get_string("id"), Some("fixture:custom_effect_nbt"));
+        let restored = Effect::create_from_nbt(&mut nbt).unwrap();
+        assert_eq!(restored.effect_type, registered);
+        assert_eq!(restored.duration, 400);
+        assert_eq!(restored.amplifier, 2);
+    }
 
     #[test]
     fn periodic_effect_intervals_follow_java_int_shift() {

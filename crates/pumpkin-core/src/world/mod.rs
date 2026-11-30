@@ -1070,6 +1070,9 @@ impl World {
     }
 
     pub fn send_remove_mob_effect(&self, entity: &Entity, effect_type: &'static StatusEffect) {
+        if crate::entity::effect::is_custom_effect(effect_type) {
+            return;
+        }
         let je_packet =
             CRemoveMobEffect::new(entity.entity_id.into(), VarInt(i32::from(effect_type.id)));
 
@@ -1088,6 +1091,9 @@ impl World {
 
     // TODO: unused; use `effect::effect_update_packets` or remove it.
     pub fn send_add_mob_effect(&self, entity: &Entity, effect: &pumpkin_data::potion::Effect) {
+        if crate::entity::effect::is_custom_effect(effect.effect_type) {
+            return;
+        }
         let mut flags: i8 = 0;
         if effect.ambient {
             flags |= 0x01;
