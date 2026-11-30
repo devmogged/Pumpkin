@@ -7668,6 +7668,31 @@ impl World {
         expected: &NbtCompound,
         replacement: &NbtCompound,
     ) -> bool {
+        self.compare_content_entity_with(
+            pos,
+            expected_state,
+            incarnation,
+            expected,
+            replacement,
+            || Some(()),
+        )
+        .is_some()
+    }
+
+    /// Compare and replace the custom entity, preparing another locked
+    /// participant only after validating the entity. The preparation must
+    /// be nonblocking and read-only, and the returned guard must protect
+    /// the other participant until its infallible commit. No mod callbacks
+    /// or world operations may run in preparation.
+    pub fn compare_content_entity_with<T>(
+        &self,
+        pos: &BlockPos,
+        expected_state: BlockStateId,
+        incarnation: u64,
+        expected: &NbtCompound,
+        replacement: &NbtCompound,
+        prepare: impl Fn() -> Option<T>,
+    ) -> Option<T> {
         use crate::block::entities::content::ContentBlockEntity;
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         self.level
@@ -7676,17 +7701,12 @@ impl World {
                     .pending_block_entities
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(entities) = self.block_entities.get(&chunk_pos) else {
-                    return false;
-                };
-                let Some(content) = entities
+                let entities = self.block_entities.get(&chunk_pos)?;
+                let content = entities
                     .get(pos)
-                    .and_then(|entity| entity.as_any().downcast_ref::<ContentBlockEntity>())
-                else {
-                    return false;
-                };
+                    .and_then(|entity| entity.as_any().downcast_ref::<ContentBlockEntity>())?;
                 if content.incarnation() != incarnation {
-                    return false;
+                    return None;
                 }
                 chunk
                     .section
@@ -7700,12 +7720,10 @@ impl World {
                                     .and_then(|entry| entry.entity)
                                     != Some(content.resource_location())
                             {
-                                return false;
+                                return None;
                             }
-                            let Some(mut saved) = content.compare_data(expected, replacement)
-                            else {
-                                return false;
-                            };
+                            let (mut saved, prepared) =
+                                content.compare_data_with(expected, replacement, &prepare)?;
                             if let Some(custom) = self.custom_block_entity_data.get(pos)
                                 && !custom.is_empty()
                             {
@@ -7713,12 +7731,12 @@ impl World {
                             }
                             pending.insert(*pos, saved);
                             chunk.mark_dirty(true);
-                            true
+                            Some(prepared)
                         },
                     )
-                    .unwrap_or(false)
+                    .flatten()
             })
-            .unwrap_or(false)
+            .flatten()
     }
 
     /// Atomically replace a loaded custom block and its entity only when the

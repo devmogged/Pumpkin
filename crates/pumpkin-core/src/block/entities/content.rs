@@ -98,6 +98,20 @@ impl ContentBlockEntity {
         expected: &NbtCompound,
         replacement: &NbtCompound,
     ) -> Option<NbtCompound> {
+        self.compare_data_with(expected, replacement, || Some(()))
+            .map(|(saved, ())| saved)
+    }
+
+    /// As compare_data, with a nonblocking preparation of another participant.
+    /// The returned guard must keep that participant locked until the caller
+    /// publishes its already-validated changes. The callback must not call
+    /// world operations, invoke plugins, or mutate the other participant.
+    pub fn compare_data_with<T>(
+        &self,
+        expected: &NbtCompound,
+        replacement: &NbtCompound,
+        prepare: impl FnOnce() -> Option<T>,
+    ) -> Option<(NbtCompound, T)> {
         let metadata_matches = |nbt: &NbtCompound| {
             nbt.get_string("id") == Some(self.id)
                 && nbt.get_int("x") == Some(self.position.0.x)
@@ -117,8 +131,9 @@ impl ContentBlockEntity {
         if *data != expected_fields {
             return None;
         }
+        let prepared = prepare()?;
         *data = replacement_fields;
-        Some(replacement.clone())
+        Some((replacement.clone(), prepared))
     }
 
     /// Compare a complete saved snapshot without changing this entity. Callers
@@ -169,6 +184,38 @@ mod tests {
         assert!(entity.data_matches(&second));
         assert!(!entity.data_matches(&first));
         assert!(!entity.data_matches(&wrong_position));
+    }
+
+    #[test]
+    fn prepared_participant_rejection_leaves_entity_unchanged() {
+        let entity = ContentBlockEntity::new("test:container", BlockPos(Vector3::new(1, 2, 3)));
+        let mut before = NbtCompound::new();
+        entity.write_internal(&mut before);
+        let mut after = before.clone();
+        after.put_int("Payment", 10);
+        assert!(
+            entity
+                .compare_data_with(&before, &after, || None::<()>)
+                .is_none()
+        );
+        assert!(entity.data_matches(&before));
+        let lock = Mutex::new(7);
+        let (saved, mut guard) = entity
+            .compare_data_with(&before, &after, || lock.try_lock().ok())
+            .unwrap();
+        assert_eq!(saved, after);
+        assert!(lock.try_lock().is_err());
+        *guard -= 3;
+        drop(guard);
+        assert_eq!(*lock.lock().unwrap(), 4);
+        assert!(entity.data_matches(&after));
+        assert!(
+            entity
+                .compare_data_with::<()>(&before, &after, || panic!(
+                    "stale entity prepared a participant"
+                ))
+                .is_none()
+        );
     }
 }
 
