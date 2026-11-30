@@ -53,6 +53,16 @@ pub fn points_to_level(level: i32) -> i32 {
     }
 }
 
+// Only used for levels estimated from an i32 point total (at most 21864).
+fn level_start_wide(level: i32) -> i64 {
+    let level = i64::from(level);
+    match level {
+        0..=16 => level * level + 6 * level,
+        17..=31 => (5 * level * level - 81 * level) / 2 + 360,
+        _ => (9 * level * level - 325 * level) / 2 + 2220,
+    }
+}
+
 /// Converts total experience points into a level and points within that level.
 ///
 /// # Arguments
@@ -63,7 +73,7 @@ pub fn points_to_level(level: i32) -> i32 {
 /// remaining points within that level.
 #[must_use]
 pub fn total_to_level_and_points(total_points: i32) -> (i32, i32) {
-    let level = match total_points {
+    let mut level = match total_points {
         0..=352 => ((f64::from(total_points) + 9.0).sqrt() - 3.0) as i32,
         353..=1507 => (8.1 + (0.4 * (f64::from(total_points) - (7839.0 / 40.0))).sqrt()) as i32,
         _ => {
@@ -71,6 +81,16 @@ pub fn total_to_level_and_points(total_points: i32) -> (i32, i32) {
                 as i32
         }
     };
+    // The inverse is an estimate: floating-point rounding can land one level
+    // low at an exact boundary. Use wide integer thresholds to correct it,
+    // including the first threshold above i32::MAX.
+    let total = i64::from(total_points);
+    while level > 0 && level_start_wide(level) > total {
+        level -= 1;
+    }
+    while level_start_wide(level + 1) <= total {
+        level += 1;
+    }
     let level_start = points_to_level(level);
     let points_into_level = total_points - level_start;
 
@@ -146,5 +166,19 @@ mod balance_tests {
         assert!(compare_balance(level, points, i32::MAX, 1).is_none());
         assert!(checked_balance(i32::MAX, 0).is_none());
         assert!(checked_balance(0, -1).is_none());
+    }
+
+    #[test]
+    fn all_representable_level_boundaries_round_trip() {
+        let max_level = total_to_level_and_points(i32::MAX).0;
+        for level in 0..=max_level {
+            let start = points_to_level(level);
+            assert_eq!(total_to_level_and_points(start), (level, 0));
+            if start > 0 {
+                let (actual, points) = total_to_level_and_points(start - 1);
+                assert_eq!(actual, level - 1);
+                assert_eq!(checked_balance(actual, points), Some(start - 1));
+            }
+        }
     }
 }
