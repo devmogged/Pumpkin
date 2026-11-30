@@ -520,6 +520,15 @@ pub fn install_content_behaviour(behaviour: Arc<dyn BlockBehaviour>) -> bool {
     CONTENT_BEHAVIOUR.set(behaviour).is_ok()
 }
 
+/// Observes a player placement once the block and its block entity exist, before
+/// `player_placed`. The stack is the placing hand's, as it was before the placement.
+pub type BlockPlacedHook = fn(&Arc<World>, &Arc<Player>, &ItemStack, BlockPos, &'static Block);
+static BLOCK_PLACED_HOOK: std::sync::OnceLock<BlockPlacedHook> = std::sync::OnceLock::new();
+
+pub fn install_block_placed_hook(hook: BlockPlacedHook) -> bool {
+    BLOCK_PLACED_HOOK.set(hook).is_ok()
+}
+
 pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
@@ -916,8 +925,8 @@ impl BlockRegistry {
         let state = BlockState::from_id(new_state);
         let mut buildable = true;
         let collision = placed_block != &Block::SCAFFOLDING
-            && (new_state.as_u16() < BlockStateId::COUNT
-                || pumpkin_data::content::state(new_state.as_u16())
+            && (new_state.is_vanilla()
+                || pumpkin_data::content::state(new_state.as_u32())
                     .and_then(|state| state.scaffolding.as_ref())
                     .is_none_or(|props| props.bottom));
         for shape in state
@@ -996,6 +1005,10 @@ impl BlockRegistry {
             if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
                 block_entity.apply_item_components(stack);
             }
+        }
+
+        if let (Some(hook), Some(stack)) = (BLOCK_PLACED_HOOK.get(), &held_stack) {
+            hook(&world, player, stack, final_block_pos, placed_block);
         }
 
         self.player_placed(

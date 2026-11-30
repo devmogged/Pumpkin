@@ -239,7 +239,7 @@ fn replace(
         return Outcome::Deferred;
     }
     let Some(id) =
-        pumpkin_data::content::state(destination.as_u16()).and_then(|entry| entry.entity)
+        pumpkin_data::content::state(destination.as_u32()).and_then(|entry| entry.entity)
     else {
         return Outcome::Deferred;
     };

@@ -508,7 +508,7 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
                 )
             }),
             "state" | "properties" => expected.as_object().is_some_and(|expected| {
-                let registered = pumpkin_data::content::state(state.id.as_u16());
+                let registered = pumpkin_data::content::state(state.id.as_u32());
                 expected.iter().all(|(key, expected)| {
                     let key = key.strip_prefix("minecraft:").unwrap_or(key);
                     let actual = registered.map_or_else(

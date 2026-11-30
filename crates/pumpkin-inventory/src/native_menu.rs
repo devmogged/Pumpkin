@@ -209,6 +209,8 @@ pub struct NativeMenu {
     persist: Arc<PersistMenu>,
     validity: Option<Arc<ValidateMenu>>,
     actions: Vec<(usize, MenuAction)>,
+    /// Action slots that also fire while the cursor holds a stack, one bit per slot.
+    cursor_actions: u64,
     pending_action: Option<MenuAction>,
 }
 
@@ -267,6 +269,7 @@ impl NativeMenu {
             persist,
             validity: None,
             actions: Vec::new(),
+            cursor_actions: 0,
             pending_action: None,
         };
         menu.refresh();
@@ -287,6 +290,75 @@ impl NativeMenu {
             return false;
         }
         self.actions.push((index, action));
+        true
+    }
+
+    /// Lets the given action slots fire on a left click with a stack on the cursor too.
+    /// Fails unless every set bit names an action slot.
+    pub fn accept_cursor_clicks(&mut self, slots: u64) -> bool {
+        let known = self
+            .actions
+            .iter()
+            .filter_map(|(slot, _)| {
+                u32::try_from(*slot)
+                    .ok()
+                    .and_then(|slot| 1u64.checked_shl(slot))
+            })
+            .fold(0, |mask, bit| mask | bit);
+        if slots & !known != 0 {
+            return false;
+        }
+        self.cursor_actions = slots;
+        true
+    }
+
+    #[must_use]
+    pub fn cursor_stack(&self) -> ItemStack {
+        self.inner
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Moves the cursor stack out without syncing, leaving the cursor empty.
+    pub fn take_cursor(&mut self) -> ItemStack {
+        std::mem::replace(
+            &mut *self
+                .inner
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            ItemStack::EMPTY.clone(),
+        )
+    }
+
+    /// Sets the cursor stack without syncing, for a menu that has not been opened yet.
+    pub fn set_cursor(&mut self, stack: ItemStack) {
+        *self
+            .inner
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = stack;
+    }
+
+    /// Replaces the cursor only while it still equals `expected`, then syncs the client.
+    pub fn replace_cursor(&mut self, expected: &ItemStack, replacement: ItemStack) -> bool {
+        let mut cursor = self
+            .inner
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !cursor.are_equal(expected) {
+            return false;
+        }
+        *cursor = replacement;
+        drop(cursor);
+        self.send_content_updates();
         true
     }
 
@@ -472,15 +544,20 @@ impl ScreenHandler for NativeMenu {
         if let Ok(slot) = usize::try_from(slot)
             && let Some((_, callback)) = self.actions.iter().find(|(index, _)| *index == slot)
         {
+            let cursor_allowed = u32::try_from(slot)
+                .ok()
+                .and_then(|slot| 1u64.checked_shl(slot))
+                .is_some_and(|bit| self.cursor_actions & bit != 0);
             if matches!(action, SlotActionType::Pickup)
                 && button == 0
-                && self
-                    .inner
-                    .get_behaviour()
-                    .cursor_stack
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_empty()
+                && (cursor_allowed
+                    || self
+                        .inner
+                        .get_behaviour()
+                        .cursor_stack
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_empty())
             {
                 self.pending_action = Some(Arc::clone(callback));
             }

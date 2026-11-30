@@ -499,6 +499,9 @@ impl Fluid {
     #[must_use]
     #[allow(clippy::match_overlapping_arm)]
     pub const fn from_state_id(id: BlockStateId) -> Option<&'static Self> {
+        if !id.is_vanilla() {
+            return None;
+        }
         match id.as_u16() {
             0u16..=0u16 => Some(&Self::EMPTY),
             89u16..=89u16 => Some(&Self::WATER),

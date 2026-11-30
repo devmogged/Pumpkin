@@ -311,7 +311,7 @@ impl JavaClient {
         let synced_state_id = world.get_block_state_id(&position);
         self.try_send_packet(&CBlockUpdate::new(
             position,
-            VarInt(i32::from(synced_state_id.as_u16())),
+            VarInt(synced_state_id.as_u32() as i32),
         ));
         // A predicted break removed the client's block entity; the block update alone recreates
         // it empty (sign text, banner patterns, skull profile... vanish). Re-send its data after

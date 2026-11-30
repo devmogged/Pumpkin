@@ -730,6 +730,8 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    /// Serializes read-modify-write updates of level, progress and points.
+    experience_mutation: std::sync::Mutex<()>,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -1075,6 +1077,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            experience_mutation: std::sync::Mutex::new(()),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -3048,11 +3051,11 @@ impl Player {
         self.try_send_client_packet(&packet);
     }
 
-    pub fn send_block_change(&self, location: BlockPos, state_id: u16) {
+    pub fn send_block_change(&self, location: BlockPos, state_id: u32) {
         let je_packet = CBlockUpdate::new(location, (state_id as i32).into());
         let be_packet = pumpkin_protocol::bedrock::client::update_block::CUpdateBlock::new(
             location,
-            pumpkin_data::BlockState::to_be_network_id(pumpkin_data::BlockStateId::new_or_air(
+            pumpkin_data::BlockState::to_be_network_id(pumpkin_data::BlockStateId::runtime_or_air(
                 state_id,
             )),
         );
@@ -3061,7 +3064,7 @@ impl Player {
 
     pub fn reset_block_change(&self, location: BlockPos) {
         let state_id = self.world().get_block_state_id(&location);
-        self.send_block_change(location, state_id.as_u16());
+        self.send_block_change(location, state_id.as_u32());
     }
 
     pub fn send_hurt_animation(&self, yaw: f32) {
@@ -3842,7 +3845,7 @@ impl Player {
         );
         self.try_send_client_packet(&CBlockUpdate::new(
             position,
-            VarInt(i32::from(state.id.as_u16())),
+            VarInt(state.id.as_u32() as i32),
         ));
     }
 
@@ -4031,7 +4034,7 @@ impl Player {
                 Vector3::new(0.3, 0.3, 0.3),
                 0.15,
                 particles,
-                on_state.id.as_u16(),
+                on_state.id,
             );
             self.spawn_extra_particles_on_fall
                 .store(false, Ordering::Relaxed);
@@ -6839,7 +6842,41 @@ impl Player {
 
     /// Sets the player's experience level and notifies the client.
     pub fn set_experience(&self, level: i32, progress: f32, points: i32) {
+        self.update_experience(|_, _, _| Some((level, progress, points)));
+    }
+
+    /// Reads and writes level, progress and points as one step. The level change event
+    /// fires after the write, outside the lock, so a handler may change experience again.
+    fn update_experience(
+        &self,
+        update: impl FnOnce(i32, f32, i32) -> Option<(i32, f32, i32)>,
+    ) -> bool {
+        let guard = self
+            .experience_mutation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let old_level = self.experience_level.load(Ordering::Relaxed);
+        let Some((level, progress, points)) = update(
+            old_level,
+            self.experience_progress.load(),
+            self.experience_points.load(Ordering::Relaxed),
+        ) else {
+            return false;
+        };
+        self.store_experience(level, progress, points);
+        drop(guard);
+        self.notify_experience(old_level, level);
+        true
+    }
+
+    fn store_experience(&self, level: i32, progress: f32, points: i32) {
+        self.experience_level.store(level, Ordering::Relaxed);
+        self.experience_progress.store(progress.clamp(0.0, 1.0));
+        self.experience_points.store(points, Ordering::Relaxed);
+        self.last_sent_xp.store(-1, Ordering::Relaxed);
+    }
+
+    fn notify_experience(&self, old_level: i32, level: i32) {
         if old_level != level
             && let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
@@ -6851,33 +6888,53 @@ impl Player {
             );
             server.plugin_manager.fire_blocking(&server, event);
         }
-        // TODO: These should be atomic together, not isolated; make a struct containing these. can cause ABA issues
-        self.experience_level.store(level, Ordering::Relaxed);
-        self.experience_progress.store(progress.clamp(0.0, 1.0));
-        self.experience_points.store(points, Ordering::Relaxed);
-        self.last_sent_xp.store(-1, Ordering::Relaxed);
         self.tick_experience();
+    }
+
+    /// Scales points to keep the same progress (vanilla doesn't recalculate progress).
+    fn scale_experience_points(points: i32, old_level: i32, new_level: i32) -> i32 {
+        let scale = experience::points_in_level(new_level) as f32
+            / experience::points_in_level(old_level) as f32;
+        (points as f32 * scale) as i32
+    }
+
+    /// Runs a fallible inventory change and takes `cost` levels with it as one step: when
+    /// either fails, neither happens. `commit` must not change experience itself, and it
+    /// must not wait for a lock another experience writer may hold.
+    pub fn try_with_experience_debit<R>(
+        &self,
+        cost: i32,
+        commit: impl FnOnce() -> Option<R>,
+    ) -> Option<R> {
+        if cost < 0 {
+            return None;
+        }
+        let mut result = None;
+        self.update_experience(|level, progress, points| {
+            let new_level = level
+                .checked_sub(cost)
+                .filter(|new_level| *new_level >= 0)?;
+            result = Some(commit()?);
+            let points = if cost == 0 {
+                points
+            } else {
+                Self::scale_experience_points(points, level, new_level)
+            };
+            Some((new_level, progress, points))
+        });
+        result
     }
 
     /// Sets the player's experience level directly.
     pub fn set_experience_level(&self, new_level: i32, keep_progress: bool) {
-        let progress = self.experience_progress.load();
-        let mut points = self.experience_points.load(Ordering::Relaxed);
-
-        // If `keep_progress` is `true` then calculate the number of points needed to keep the same progress scaled.
-        if keep_progress {
-            // Get our current level
-            let current_level = self.experience_level.load(Ordering::Relaxed);
-            let current_max_points = experience::points_in_level(current_level);
-            // Calculate the max value for the new level
-            let new_max_points = experience::points_in_level(new_level);
-            // Calculate the scaling factor
-            let scale = new_max_points as f32 / current_max_points as f32;
-            // Scale the points (Vanilla doesn't seem to recalculate progress so we won't)
-            points = (points as f32 * scale) as i32;
-        }
-
-        self.set_experience(new_level, progress, points);
+        self.update_experience(|level, progress, points| {
+            let points = if keep_progress {
+                Self::scale_experience_points(points, level, new_level)
+            } else {
+                points
+            };
+            Some((new_level, progress, points))
+        });
     }
 
     pub fn add_effect(&self, effect: Effect) -> bool {
@@ -6994,29 +7051,31 @@ impl Player {
 
     /// Add experience levels to the player.
     pub fn add_experience_levels(&self, added_levels: i32) {
-        let current_level = self.experience_level.load(Ordering::Relaxed);
-        let new_level = current_level + added_levels;
-        self.set_experience_level(new_level, true);
+        self.update_experience(|level, progress, points| {
+            let new_level = level + added_levels;
+            Some((
+                new_level,
+                progress,
+                Self::scale_experience_points(points, level, new_level),
+            ))
+        });
     }
 
     /// Set the player's experience points directly. Returns `true` if successful.
     pub fn set_experience_points(&self, new_points: i32) -> bool {
-        let current_points = self.experience_points.load(Ordering::Relaxed);
-
-        if new_points == current_points {
-            return true;
-        }
-
-        let current_level = self.experience_level.load(Ordering::Relaxed);
-        let max_points = experience::points_in_level(current_level);
-
-        if new_points < 0 || new_points > max_points {
-            return false;
-        }
-
-        let progress = new_points as f32 / max_points as f32;
-        self.set_experience(current_level, progress, new_points);
-        true
+        let mut valid = true;
+        self.update_experience(|level, _, points| {
+            if new_points == points {
+                return None;
+            }
+            let max_points = experience::points_in_level(level);
+            if new_points < 0 || new_points > max_points {
+                valid = false;
+                return None;
+            }
+            Some((level, new_points as f32 / max_points as f32, new_points))
+        });
+        valid
     }
 
     /// Add experience points to the player.
@@ -7028,17 +7087,16 @@ impl Player {
             added_points = event.amount;
         }
 
-        let current_level = self.experience_level.load(Ordering::Relaxed);
-        let current_points = self.experience_points.load(Ordering::Relaxed);
+        self.update_experience(|current_level, _, current_points| {
+            let total_exp =
+                experience::points_to_level(current_level) as i64 + current_points as i64;
+            let new_total_exp = total_exp + added_points as i64;
+            let safe_new_total = new_total_exp.clamp(0, i32::MAX as i64) as i32;
 
-        let total_exp = experience::points_to_level(current_level) as i64 + current_points as i64;
-        let new_total_exp = total_exp + added_points as i64;
-        let safe_new_total = new_total_exp.clamp(0, i32::MAX as i64) as i32;
-
-        let (new_level, new_points) = experience::total_to_level_and_points(safe_new_total);
-        let progress = experience::progress_in_level(new_points, new_level);
-
-        self.set_experience(new_level, progress, new_points);
+            let (new_level, new_points) = experience::total_to_level_and_points(safe_new_total);
+            let progress = experience::progress_in_level(new_points, new_level);
+            Some((new_level, progress, new_points))
+        });
     }
 
     pub fn apply_mending_from_xp(&self, mut xp: i32) -> i32 {

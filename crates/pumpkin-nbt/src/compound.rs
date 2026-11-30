@@ -121,10 +121,30 @@ impl NbtCompound {
 
     /// Serializes the compound's entries followed by an end tag.
     pub fn serialize_content<W: NbtWriteHelper>(self, w: &mut W) -> Result<(), Error> {
-        for (name, tag) in self.child_tags {
+        self.serialize_content_with(w, false)
+    }
+
+    /// `sorted` writes keys in byte order at every depth, so equal compounds give equal bytes.
+    pub(crate) fn serialize_content_with<W: NbtWriteHelper>(
+        self,
+        w: &mut W,
+        sorted: bool,
+    ) -> Result<(), Error> {
+        let mut entry = |name: &str, tag: NbtTag| -> Result<(), Error> {
             w.write_u8(tag.get_type_id())?;
-            w.write_string(&name)?;
-            tag.serialize_data(w)?;
+            w.write_string(name)?;
+            tag.serialize_data_with(w, sorted)
+        };
+        if sorted {
+            let mut tags: Vec<_> = self.child_tags.into_iter().collect();
+            tags.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            for (name, tag) in tags {
+                entry(&name, tag)?;
+            }
+        } else {
+            for (name, tag) in self.child_tags {
+                entry(&name, tag)?;
+            }
         }
         w.write_u8(END_ID)?;
         Ok(())
@@ -463,7 +483,25 @@ impl Display for NbtTag {
 #[cfg(test)]
 mod tests {
     use super::NbtCompound;
+    use crate::Nbt;
+    use crate::tag::NbtTag;
     use uuid::Uuid;
+
+    #[test]
+    fn canonical_write_ignores_insertion_order() {
+        // Each map gets its own hash seed, so plain writes of these usually differ.
+        let build = |keys: &mut dyn Iterator<Item = i32>| {
+            let mut root = NbtCompound::new();
+            let mut nested = NbtCompound::new();
+            for i in keys {
+                root.put_int(&format!("k{i}"), i);
+                nested.put_int(&format!("n{i}"), i);
+            }
+            root.put_list("list", vec![NbtTag::Compound(nested)]);
+            Nbt::from(root).write_canonical()
+        };
+        assert_eq!(build(&mut (0..32)), build(&mut (0..32).rev()));
+    }
 
     #[test]
     fn uuid_int_array_round_trip() {
