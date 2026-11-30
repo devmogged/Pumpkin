@@ -1,6 +1,7 @@
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
+use crate::world_info::data_files::read_world_gen_settings;
 use crate::{
     chunk::{
         ChunkData, ChunkEntityData, ChunkReadingError,
@@ -206,8 +207,6 @@ impl Level {
             poi_folder,
         });
 
-        let main_folder = &level_folder.root_folder;
-
         let mut is_flat = false;
         let mut flat_layers = Vec::new();
         let mut flat_biome = "minecraft:plains".to_string();
@@ -218,16 +217,16 @@ impl Level {
         let dim_settings = worldgen
             .and_then(|overrides| overrides.dimension(dimension.minecraft_name))
             .or_else(|| {
-                crate::world_info::data_files::read_world_gen_settings(main_folder)
+                read_world_gen_settings(&level_folder.root_folder)
                     .and_then(|mut settings| settings.dimensions.remove(dimension.minecraft_name))
             });
         if let Some(dim_settings) = dim_settings {
-            biome_source.clone_from(&dim_settings.generator.biome_source);
+            let generator = &dim_settings.generator;
+            biome_source.clone_from(&generator.biome_source);
 
-            if dim_settings.generator.generator_type == "minecraft:flat" {
+            if generator.generator_type == "minecraft:flat" {
                 is_flat = true;
-                let flat_settings = dim_settings
-                    .generator
+                let flat_settings = generator
                     .settings
                     .as_ref()
                     .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
@@ -241,7 +240,7 @@ impl Level {
                     flat_biome = flat_settings.biome;
                 }
             } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
-                &dim_settings.generator.settings
+                &generator.settings
             {
                 generator_settings_name = Some(s.clone());
             }

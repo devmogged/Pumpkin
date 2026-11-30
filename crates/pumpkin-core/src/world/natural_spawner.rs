@@ -856,6 +856,8 @@ pub fn get_random_pos_within(
     BlockPos::new(x, y, z)
 }
 
+/// Spawns the initial passive creatures for a newly generated chunk, like vanilla
+/// `NaturalSpawner::spawnMobsForChunkGeneration`.
 pub fn spawn_mobs_for_chunk_generation(
     world: &Arc<World>,
     cache: &mut dyn GenerationCache,
@@ -1097,6 +1099,7 @@ pub fn spawn_category_for_position(
                         let despawn_dist = f64::from(entity_type.category.despawn_distance);
                         !(player_distance_sq > despawn_dist * despawn_dist
                             && mob.remove_when_far_away(player_distance_sq))
+                            && mob.check_spawn_obstruction(world)
                     });
 
                     if is_valid_for_mob {
@@ -1205,6 +1208,8 @@ pub fn can_spawn_mob_at(
     })
 }
 
+/// Picks a weighted random spawner for `category` from the biome at `block_pos`, like
+/// vanilla `NaturalSpawner::getRandomSpawnMobAt`.
 #[must_use]
 pub fn get_random_spawn_mob_at(
     world: &Arc<World>,

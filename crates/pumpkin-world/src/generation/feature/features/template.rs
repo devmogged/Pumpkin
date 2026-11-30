@@ -42,6 +42,10 @@ impl<T: GenerationCache> BlockPlacer for CachePlacer<'_, T> {
             GenerationCache::add_block_entity(self.0, &Vector3::new(x, y, z), nbt);
         }
     }
+
+    fn get_height(&self, heightmap: pumpkin_util::HeightMap, x: i32, z: i32) -> Option<i32> {
+        Some(GenerationCache::get_top_y(&*self.0, &heightmap, x, z))
+    }
 }
 
 impl TemplateFeature {
