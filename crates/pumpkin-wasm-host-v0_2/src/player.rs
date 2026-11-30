@@ -3619,14 +3619,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
 
-        run_blocking(accessor, move || {
-            player.set_experience(
-                player.experience_level.load(Ordering::Relaxed),
-                progress,
-                player.experience_points.load(Ordering::Relaxed),
-            );
-        })
-        .await
+        run_blocking(accessor, move || player.set_experience_progress(progress)).await
     }
 
     async fn set_experience_points(
@@ -3637,11 +3630,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         let player = accessor.get_res(&player)?;
 
         run_blocking(accessor, move || {
-            player.set_experience(
-                player.experience_level.load(Ordering::Relaxed),
-                player.experience_progress.load(),
-                points,
-            );
+            player.set_experience_points(points);
         })
         .await
     }
