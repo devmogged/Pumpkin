@@ -64,8 +64,6 @@ impl JavaClient {
         } else {
             player.rotation()
         };
-        Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
-
         if !Self::should_continue_use_after_fish_event(server, player, hand, item_for_use) {
             return;
         }
@@ -76,7 +74,10 @@ impl JavaClient {
             'after: {
                 server
                     .item_registry
-                    .on_use_with_rotation(&stack_for_use, player, use_yaw, use_pitch, hand);
+                    .on_use_with_rotation_and_prepare(
+                        &stack_for_use, player, use_yaw, use_pitch, hand,
+                        || Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand),
+                    );
             }
         }}
     }

@@ -53,6 +53,20 @@ impl ItemRegistry {
         pitch: f32,
         hand: Hand,
     ) {
+        self.on_use_with_rotation_and_prepare(stack, player, yaw, pitch, hand, || {});
+    }
+
+    /// Give custom item use first refusal before default hand preparation can move
+    /// the stack or start a component's timed use.
+    pub(crate) fn on_use_with_rotation_and_prepare(
+        &self,
+        stack: &ItemStack,
+        player: &Player,
+        yaw: f32,
+        pitch: f32,
+        hand: Hand,
+        prepare_default: impl FnOnce(),
+    ) {
         let item = stack.item;
         let cooldown = stack.get_use_cooldown();
         let cooldown_group = cooldown
@@ -64,8 +78,10 @@ impl ItemRegistry {
         }
 
         if let Some(pumpkin_item) = self.get_pumpkin_item(item.id) {
+            prepare_default();
             pumpkin_item.normal_use_with_hand(item, player, yaw, pitch, hand);
         } else if crate::item::items::bucket::is_custom_fish_bucket(item) {
+            prepare_default();
             crate::item::items::bucket::FilledBucketItem
                 .normal_use_with_hand(item, player, yaw, pitch, hand);
         } else if !(item.id >= Item::VANILLA_COUNT
@@ -73,6 +89,7 @@ impl ItemRegistry {
                 .get()
                 .is_some_and(|handler| handler.use_content_item(item, player, yaw, pitch, hand)))
         {
+            prepare_default();
             Self::use_item_component(stack, player, yaw, pitch, hand);
         }
 
