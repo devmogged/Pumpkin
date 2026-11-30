@@ -3241,13 +3241,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
 
         plugin
             .store
-            .pump_blocking(&mut host, move || {
-                player.set_experience(
-                    player.experience_level.load(Ordering::Relaxed),
-                    progress,
-                    player.experience_points.load(Ordering::Relaxed),
-                );
-            })
+            .pump_blocking(&mut host, move || player.set_experience_progress(progress))
             .await
     }
 
@@ -3264,11 +3258,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         plugin
             .store
             .pump_blocking(&mut host, move || {
-                player.set_experience(
-                    player.experience_level.load(Ordering::Relaxed),
-                    player.experience_progress.load(),
-                    points,
-                );
+                player.set_experience_points(points);
             })
             .await
     }

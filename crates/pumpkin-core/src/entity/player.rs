@@ -4921,10 +4921,11 @@ impl Player {
     }
 
     pub fn set_experience_progress(&self, progress: f32) {
-        let level = self.get_experience_level();
-        let max_points = experience::points_in_level(level);
-        let points = (progress.clamp(0.0, 1.0) * max_points as f32) as i32;
-        self.set_experience(level, progress, points);
+        self.update_experience(|level, _, _| {
+            let max_points = experience::points_in_level(level);
+            let points = (progress.clamp(0.0, 1.0) * max_points as f32) as i32;
+            Some((level, progress, points))
+        });
     }
 
     pub fn set_total_experience(&self, points: i32) {
@@ -6925,6 +6926,26 @@ impl Player {
         result
     }
 
+    /// Read the spendable experience balance under the same lock as all writers.
+    pub fn experience_balance(&self) -> Option<i32> {
+        let _guard = self.experience_mutation.lock().ok()?;
+        experience::checked_balance(
+            self.experience_level.load(Ordering::Relaxed),
+            self.experience_points.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Exact, live point exchange. No Mending, creative exemption or plugin-adjusted
+    /// amount: those would change the amount transferred to the other participant.
+    pub fn compare_experience_balance(&self, expected: i32, delta: i32) -> bool {
+        if delta == 0 {
+            return self.experience_balance() == Some(expected);
+        }
+        self.update_experience(|level, _, points| {
+            experience::compare_balance(level, points, expected, delta)
+        })
+    }
+
     /// Sets the player's experience level directly.
     pub fn set_experience_level(&self, new_level: i32, keep_progress: bool) {
         self.update_experience(|level, progress, points| {
@@ -8697,10 +8718,20 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
 
-        let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            + self.experience_points.load(Ordering::Relaxed);
-        nbt.put_float("XpP", self.experience_progress.load());
-        nbt.put_int("XpLevel", self.experience_level.load(Ordering::Relaxed));
+        let (level, progress, points) = {
+            let _guard = self
+                .experience_mutation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                self.experience_level.load(Ordering::Relaxed),
+                self.experience_progress.load(),
+                self.experience_points.load(Ordering::Relaxed),
+            )
+        };
+        let total_exp = experience::points_to_level(level).saturating_add(points);
+        nbt.put_float("XpP", progress);
+        nbt.put_int("XpLevel", level);
         nbt.put_int("XpTotal", total_exp);
         nbt.put_int("XpSeed", self.enchantment_seed.load(Ordering::Relaxed));
         nbt.put_int("Score", self.score.load(Ordering::Relaxed));
@@ -8827,7 +8858,7 @@ impl EntityBase for Player {
             self.experience_points.store(points, Ordering::Relaxed);
         } else {
             let (level, points) = experience::total_to_level_and_points(total_exp);
-            let progress = experience::progress_in_level(level, points);
+            let progress = experience::progress_in_level(points, level);
             self.experience_level.store(level, Ordering::Relaxed);
             self.experience_progress.store(progress);
             self.experience_points.store(points, Ordering::Relaxed);
