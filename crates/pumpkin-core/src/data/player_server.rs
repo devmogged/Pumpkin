@@ -62,6 +62,10 @@ impl ServerPlayerData {
     }
 
     fn ordinary_snapshot(&self, player: &Player) -> (u64, NbtCompound) {
+        let _transition = player
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let screen = player
             .current_screen_handler
             .lock()

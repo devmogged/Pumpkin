@@ -337,6 +337,7 @@ pub struct NativeMenu {
     /// Action slots that also fire while the cursor holds a stack, one bit per slot.
     cursor_actions: u64,
     pending_action: Option<MenuAction>,
+    preserve_cursor_on_close: bool,
 }
 
 impl NativeMenu {
@@ -396,6 +397,7 @@ impl NativeMenu {
             actions: Vec::new(),
             cursor_actions: 0,
             pending_action: None,
+            preserve_cursor_on_close: false,
         };
         menu.refresh();
         Some(menu)
@@ -447,27 +449,10 @@ impl NativeMenu {
             .clone()
     }
 
-    /// Moves the cursor stack out without syncing, leaving the cursor empty.
-    pub fn take_cursor(&mut self) -> ItemStack {
-        std::mem::replace(
-            &mut *self
-                .inner
-                .get_behaviour()
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            ItemStack::EMPTY.clone(),
-        )
-    }
-
-    /// Sets the cursor stack without syncing, for a menu that has not been opened yet.
-    pub fn set_cursor(&mut self, stack: ItemStack) {
-        *self
-            .inner
-            .get_behaviour()
-            .cursor_stack
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = stack;
+    /// Retain the cursor for the player's next screen, rather than detaching it
+    /// into an unopened handler where ordinary saves cannot observe it.
+    pub fn preserve_cursor_for_reopen(&mut self) {
+        self.preserve_cursor_on_close = true;
     }
 
     /// Replaces the cursor only while it still equals `expected`, then syncs the client.
@@ -641,6 +626,9 @@ impl ScreenHandler for NativeMenu {
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
+        if std::mem::take(&mut self.preserve_cursor_on_close) {
+            return;
+        }
         settle_cursor(
             player,
             &self.player_inventory,

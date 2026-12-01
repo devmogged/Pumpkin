@@ -626,6 +626,8 @@ pub struct Player {
     /// The player's inventory.
     pub inventory: Arc<PlayerInventory>,
     pub(crate) menu_save_lock: std::sync::Mutex<()>,
+    /// Serializes cursor movement between handlers with ordinary snapshots.
+    pub(crate) menu_cursor_transition: std::sync::Mutex<()>,
     pub menu_checkpoint: AtomicCell<(i64, [u8; 32])>,
     /// The player's `EnderChest` inventory.
     pub ender_chest_inventory: Arc<EnderChestInventory>,
@@ -1076,6 +1078,7 @@ impl Player {
                 ),
             inventory,
             menu_save_lock: std::sync::Mutex::new(()),
+            menu_cursor_transition: std::sync::Mutex::new(()),
             menu_checkpoint: AtomicCell::new((0, [0; 32])),
             ender_chest_inventory,
             experience_level: AtomicI32::new(0),
@@ -7276,6 +7279,10 @@ impl Player {
             server.plugin_manager.fire_blocking(&server, event);
         }
 
+        let _transition = self
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
             self.player_screen_handler.clone();
 
@@ -7309,6 +7316,18 @@ impl Player {
             self.player_screen_handler.clone();
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
+    }
+
+    fn install_screen_handler(&self, screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>) {
+        let _transition = self
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.on_screen_handler_opened(&screen_handler);
+        *self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
     }
 
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(
@@ -7458,11 +7477,7 @@ impl Player {
             self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
 
             drop(screen_handler_temp);
-            self.on_screen_handler_opened(&screen_handler);
-            *self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
+            self.install_screen_handler(screen_handler);
             self.open_container_pos.store(block_pos);
             Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
         } else {
@@ -7571,11 +7586,7 @@ impl Player {
                 data: bedrock_slots,
             },
         );
-        self.on_screen_handler_opened(&screen_handler);
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
+        self.install_screen_handler(screen_handler);
         self.open_container_pos.store(None);
         true
     }
@@ -7627,11 +7638,7 @@ impl Player {
         self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
 
         drop(screen_handler_temp);
-        self.on_screen_handler_opened(&screen_handler);
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
+        self.install_screen_handler(screen_handler);
         self.open_container_pos.store(None);
     }
 
