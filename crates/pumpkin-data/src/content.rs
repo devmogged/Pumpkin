@@ -24,6 +24,7 @@ pub struct BlockDefinition {
     pub display_name: String,
     pub entity: Option<String>,
     pub item_carrier: &'static Item,
+    pub item_components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
     pub material: Option<BlockMaterial>,
     /// The first state is the default.
     pub states: Vec<StateDefinition>,
@@ -158,6 +159,37 @@ pub(crate) fn replace_carrier(id: BlockStateId) -> BlockStateId {
         .and_then(|registry| registry.replacements.get(&id))
         .copied()
         .unwrap_or(id)
+}
+
+type ItemComponents = &'static [(DataComponent, &'static dyn DataComponentImpl)];
+
+fn leak_components(components: &[(DataComponent, Box<dyn DataComponentImpl>)]) -> ItemComponents {
+    if components.is_empty() {
+        return &[];
+    }
+    Box::leak(
+        components
+            .iter()
+            .map(|(kind, value)| (*kind, &*Box::leak(value.clone_dyn())))
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    )
+}
+
+fn merge_components(carrier: &Item, defaults: ItemComponents) -> ItemComponents {
+    if defaults.is_empty() {
+        return carrier.components;
+    }
+    Box::leak(
+        carrier
+            .components
+            .iter()
+            .copied()
+            .filter(|(kind, _)| !defaults.iter().any(|(overridden, _)| overridden == kind))
+            .chain(defaults.iter().copied())
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    )
 }
 
 impl Registry {
@@ -326,11 +358,12 @@ impl Registry {
                     .unwrap_or(block_template.map_color),
                 ..block_template.clone()
             }));
+            let defaults = leak_components(&def.item_components);
             let item = Box::leak(Box::new(Item {
                 id: item_id,
                 registry_key: name,
                 crafting_remainder: None,
-                components: def.item_carrier.components,
+                components: merge_components(def.item_carrier, defaults),
             }));
 
             registry.blocks.insert(block_id, block);
@@ -341,7 +374,7 @@ impl Registry {
                 ItemEntry {
                     item,
                     carrier: def.item_carrier,
-                    wire_defaults: &[],
+                    wire_defaults: defaults,
                     block: Some(block),
                     display_name: Box::leak(def.display_name.clone().into_boxed_str()),
                 },
@@ -387,26 +420,8 @@ impl Registry {
                 return Err(invalid("invalid custom item definition"));
             }
             let item_id = item_ids.reserve(&def.name)?;
-            let defaults = &*Box::leak(
-                def.components
-                    .iter()
-                    .map(|(kind, value)| (*kind, &*Box::leak(value.clone_dyn())))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            );
-            let components = if defaults.is_empty() {
-                def.carrier.components
-            } else {
-                let components = def
-                    .carrier
-                    .components
-                    .iter()
-                    .copied()
-                    .filter(|(kind, _)| !defaults.iter().any(|(overridden, _)| overridden == kind))
-                    .chain(defaults.iter().copied())
-                    .collect::<Vec<_>>();
-                &*Box::leak(components.into_boxed_slice())
-            };
+            let defaults = leak_components(&def.components);
+            let components = merge_components(def.carrier, defaults);
             let wire_defaults = if def.client_components.is_empty() {
                 defaults
             } else {

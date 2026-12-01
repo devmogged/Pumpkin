@@ -95,6 +95,7 @@ fn definition(name: &str) -> BlockDefinition {
         display_name: name.into(),
         entity: None,
         item_carrier: &Item::PAPER,
+        item_components: Vec::new(),
         material: None,
         states: vec![StateDefinition {
             random_ticks: false,
@@ -474,5 +475,72 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
         client_components: Vec::new(),
     };
     assert!(Registry::open(&file, &[definition("test:shaft")], &[clash]).is_err());
+    Ok(())
+}
+
+#[test]
+fn block_item_defaults_preserve_carrier_and_registry_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        data_component::DataComponent, data_component_impl::CookingFuelImpl, item_stack::ItemStack,
+    };
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("registry.dat");
+    let mut fuel = definition("test:fuel_block");
+    let mut nbt = NbtCompound::new();
+    nbt.put_int("burn_time", 57_600);
+    let component = CookingFuelImpl::read_data(&NbtTag::Compound(nbt)).ok_or("invalid fuel")?;
+    fuel.item_components
+        .push((DataComponent::CookingFuel, Box::new(component)));
+    let definitions = [fuel, definition("test:plain_block")];
+    let first = Registry::open(&file, &definitions, &[])?;
+    let block = first.block("test:fuel_block").ok_or("missing block")?;
+    let entry = first.items.get(&block.item_id).ok_or("missing item")?;
+    let stack = ItemStack::new(1, entry.item);
+    assert_eq!(
+        stack
+            .get_data_component::<CookingFuelImpl>()
+            .map(|c| c.get_burn_ticks(false)),
+        Some(57_600)
+    );
+    assert_eq!(entry.carrier, &Item::PAPER);
+    assert_eq!(entry.wire_defaults.len(), 1);
+    assert_eq!(entry.wire_defaults[0].0, DataComponent::CookingFuel);
+    assert_eq!(entry.block, Some(block));
+    let plain = first
+        .block("test:plain_block")
+        .ok_or("missing plain block")?;
+    let plain_item = first
+        .items
+        .get(&plain.item_id)
+        .ok_or("missing plain item")?;
+    assert!(plain_item.wire_defaults.is_empty());
+    assert!(
+        ItemStack::new(1, plain_item.item)
+            .get_data_component::<CookingFuelImpl>()
+            .is_none()
+    );
+    assert!(
+        ItemStack::new(1, &Item::PAPER)
+            .get_data_component::<CookingFuelImpl>()
+            .is_none()
+    );
+    let second = Registry::open(&file, &definitions, &[])?;
+    let restored = second
+        .block("test:fuel_block")
+        .ok_or("missing restored block")?;
+    assert_eq!(restored.item_id, block.item_id);
+    let restored_item = second
+        .items
+        .get(&restored.item_id)
+        .ok_or("missing restored item")?;
+    assert_eq!(
+        ItemStack::new(1, restored_item.item)
+            .get_data_component::<CookingFuelImpl>()
+            .map(|c| c.get_burn_ticks(false)),
+        Some(57_600)
+    );
     Ok(())
 }
