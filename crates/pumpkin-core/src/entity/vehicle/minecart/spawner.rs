@@ -1,6 +1,8 @@
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicI32, Ordering},
+};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
@@ -22,7 +24,7 @@ pub(super) struct SpawnerMinecart {
     spawn_range: AtomicI32,
     max_nearby_entities: AtomicI32,
     required_player_range: AtomicI32,
-    entity_type: AtomicCell<Option<&'static EntityType>>,
+    spawn_target: Mutex<(Option<&'static EntityType>, Option<String>)>,
 }
 
 impl SpawnerMinecart {
@@ -37,11 +39,15 @@ impl SpawnerMinecart {
             required_player_range: AtomicI32::new(
                 MobSpawnerBlockEntity::DEFAULT_REQUIRED_PLAYER_RANGE,
             ),
-            entity_type: AtomicCell::new(None),
+            spawn_target: Mutex::new((None, None)),
         }
     }
 
     fn params(&self) -> SpawnerParams {
+        let target = self
+            .spawn_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         SpawnerParams {
             delay: self.delay.load(Ordering::Relaxed),
             min_delay: self.min_delay.load(Ordering::Relaxed),
@@ -50,7 +56,8 @@ impl SpawnerMinecart {
             spawn_range: self.spawn_range.load(Ordering::Relaxed),
             max_nearby_entities: self.max_nearby_entities.load(Ordering::Relaxed),
             required_player_range: self.required_player_range.load(Ordering::Relaxed),
-            entity_type: self.entity_type.load(),
+            entity_type: target.0,
+            custom_kind: target.1.clone(),
         }
     }
 
@@ -80,6 +87,9 @@ impl SpawnerMinecart {
             .store(params.max_nearby_entities, Ordering::Relaxed);
         self.required_player_range
             .store(params.required_player_range, Ordering::Relaxed);
-        self.entity_type.store(params.entity_type);
+        *self
+            .spawn_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (params.entity_type, params.custom_kind);
     }
 }
