@@ -189,6 +189,15 @@ pub struct Server {
         std::sync::OnceLock<crate::net::java::pending::JavaConfigurationExtension>,
 }
 
+type WorldRecoveryHook = fn(&Server) -> bool;
+static WORLD_RECOVERY_HOOK: std::sync::OnceLock<WorldRecoveryHook> = std::sync::OnceLock::new();
+
+/// Install before constructing a server. Recovery runs before datapack load,
+/// listener creation, and the ticker.
+pub fn install_world_recovery_hook(hook: WorldRecoveryHook) -> bool {
+    WORLD_RECOVERY_HOOK.set(hook).is_ok()
+}
+
 impl Server {
     #[expect(clippy::too_many_lines)]
     pub async fn new(
@@ -542,6 +551,16 @@ impl Server {
         }
 
         server.worlds.store(Arc::new(worlds_vec));
+
+        if WORLD_RECOVERY_HOOK
+            .get()
+            .is_some_and(|recover| !recover(&server))
+        {
+            server.stop();
+            return Err(WorldInfoError::IoError(std::io::Error::other(
+                "durable world transfer recovery failed; refusing to start",
+            )));
+        }
 
         info!("All worlds loaded successfully.");
 

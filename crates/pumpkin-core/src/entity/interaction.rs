@@ -185,6 +185,7 @@ impl InteractionEntity {
     }
 
     pub fn set_width(&self, width: f32) {
+        let _mutation = self.entity.checkpoint_mutation();
         *self
             .width
             .lock()
@@ -202,6 +203,7 @@ impl InteractionEntity {
     }
 
     pub fn set_height(&self, height: f32) {
+        let _mutation = self.entity.checkpoint_mutation();
         *self
             .height
             .lock()
@@ -216,6 +218,7 @@ impl InteractionEntity {
     }
 
     pub fn set_response(&self, response: bool) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.response.store(response, Ordering::Relaxed);
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::interaction::RESPONSE, response);
@@ -294,6 +297,7 @@ impl EntityBase for InteractionEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        let _mutation = self.entity.checkpoint_mutation();
         let width = nbt.get_float("width").unwrap_or(1.0);
         let height = nbt.get_float("height").unwrap_or(1.0);
         let response = nbt.get_bool("response").unwrap_or(false);
@@ -413,6 +417,7 @@ impl EntityBase for InteractionEntity {
                     behavior.damage(self, amount, damage_type, position, source, cause)
                 });
         }
+        let _mutation = self.entity.checkpoint_mutation();
         let player = source
             .or(cause)
             .and_then(|e| e.cast_any().downcast_ref::<Player>());
@@ -433,6 +438,7 @@ impl EntityBase for InteractionEntity {
         if self.behavior.get().is_some() {
             return self.run(false, |behavior| behavior.interact(self, player));
         }
+        let _mutation = self.entity.checkpoint_mutation();
         let timestamp = self.entity.world.load().get_world_age();
         *self
             .interaction

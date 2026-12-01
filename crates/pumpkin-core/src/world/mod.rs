@@ -2100,6 +2100,7 @@ impl World {
             order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
 
             let base = entity.get_entity();
+            let _mutation = base.checkpoint_mutation();
             base.tick_count.fetch_add(1, Relaxed);
             // Vanilla `rideTick`: a rider starts its tick without motion
             if base.has_vehicle() {
@@ -5614,6 +5615,43 @@ impl World {
         Ok(Some(result))
     }
 
+    /// Try rather than wait: a synchronous native callback may be running
+    /// on the simulation pool while an unload or save owns this gate.
+    /// Retain the guard across preimage capture, journal commit and live
+    /// publication. This fences lifecycle I/O, not arbitrary entity writes.
+    pub fn try_entity_checkpoint(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.entity_checkpoint_gate.try_lock().ok()
+    }
+
+    /// Persist the current entity population of a chunk under the lifecycle
+    /// gate. The caller must additionally exclude live participant mutations.
+    /// Do not regenerate a chunk whose authoritative read failed.
+    pub async fn flush_entity_checkpoint(
+        &self,
+        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+    ) -> Result<(), String> {
+        let chunk = self
+            .level
+            .get_entity_chunk_checked(pos)
+            .await
+            .map_err(|err| err.to_string())?;
+        if !chunk.live.load(Ordering::Acquire) {
+            return Err("entity checkpoint requires an active chunk".into());
+        }
+        let entities = self.entities.load_full();
+        let local: Vec<_> = entities
+            .iter()
+            .filter(|entity| saved_chunk_pos(entity.as_ref()) == pos)
+            .cloned()
+            .collect();
+        self.save_entities_by_chunk(&local, [pos], false).await;
+        self.level
+            .write_entity_chunk_durable(pos, chunk)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
     /// Apply a startup journal edit to a dormant chunk. Never overwrite a
     /// different image, instantiate an entity, or manufacture a missing
     /// identity when the index is incomplete.
@@ -6311,6 +6349,7 @@ impl World {
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
         let base_entity = entity.get_entity();
+        let _mutation = base_entity.checkpoint_mutation();
         if base_entity
             .removal_reason
             .compare_exchange(None, Some(RemovalReason::Discarded))

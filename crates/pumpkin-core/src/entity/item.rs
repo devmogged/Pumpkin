@@ -188,6 +188,7 @@ impl ItemEntity {
     }
 
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.thrower.store(Some(uuid));
     }
 
@@ -202,6 +203,7 @@ impl ItemEntity {
     }
 
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.pickup_delay
             .store(i32::from(pickup_delay), Ordering::Relaxed);
     }
@@ -212,6 +214,7 @@ impl ItemEntity {
 
     /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout. True once the whole stack moved.
     pub fn insert_into(&self, insert: impl FnOnce(ItemStack) -> ItemStack) -> bool {
+        let _mutation = self.entity.checkpoint_mutation();
         let mut stack = self
             .item_stack
             .lock()
@@ -316,6 +319,8 @@ impl ItemEntity {
         } else {
             (other, self)
         };
+        let _low_mutation = low.entity.checkpoint_mutation();
+        let _high_mutation = high.entity.checkpoint_mutation();
         let Some(_reservation) = ItemMergeReservation::acquire(low, high) else {
             return;
         };
@@ -718,6 +723,7 @@ impl EntityBase for ItemEntity {
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        let _mutation = self.entity.checkpoint_mutation();
         let entity = &self.entity;
         if self
             .item_stack
@@ -792,6 +798,7 @@ impl EntityBase for ItemEntity {
     ) -> bool {
         // Vanilla `ItemEntity.hurtServer`.
         let entity = &self.entity;
+        let _mutation = entity.checkpoint_mutation();
         if entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
@@ -866,6 +873,7 @@ impl EntityBase for ItemEntity {
     }
 
     fn on_player_collision(&self, player: &Arc<Player>) {
+        let _mutation = self.entity.checkpoint_mutation();
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
             return;
