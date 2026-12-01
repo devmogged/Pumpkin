@@ -84,6 +84,7 @@ pub struct Level {
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) before_chunk_unload: Arc<OnceLock<Box<BeforeChunkUnload>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
+    entity_uuids: crate::entity_uuid_ledger::EntityUuidLedger,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
@@ -315,6 +316,8 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let entity_uuids =
+            crate::entity_uuid_ledger::EntityUuidLedger::open(&level_folder.entities_folder);
         let level_ref = Arc::new(Self {
             seed,
             world_portal: ArcSwap::new(Arc::new(None)),
@@ -330,6 +333,7 @@ impl Level {
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             before_chunk_unload: Arc::new(OnceLock::new()),
             loaded_entity_chunks: Arc::default(),
+            entity_uuids,
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::new(DashMap::new()),
@@ -803,7 +807,30 @@ impl Level {
             .entity_saver
             .delete_chunk(&self.level_folder, pos)
             .await;
+        if entity_deleted {
+            self.replace_dormant_entity_uuids(pos, &[]);
+        }
         chunk_deleted || entity_deleted
+    }
+
+    pub fn replace_dormant_entity_uuids(
+        &self,
+        pos: Vector2<i32>,
+        records: &[pumpkin_nbt::compound::NbtCompound],
+    ) {
+        self.entity_uuids.replace_chunk(pos, records);
+    }
+
+    pub fn entity_uuid_present_or_unknown(
+        &self,
+        id: uuid::Uuid,
+        live: impl FnOnce() -> bool,
+    ) -> bool {
+        self.entity_uuids.contains_or_unknown(id, live)
+    }
+
+    pub fn reserve_unloading_entity_uuids(&self) -> crate::UnloadingUuids<'_> {
+        self.entity_uuids.unload()
     }
 
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
