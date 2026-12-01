@@ -2123,9 +2123,9 @@ impl Player {
         if slot_index == self.inventory.get_selected_slot() as usize {
             self.living_entity
                 .send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
-        } else if slot_index == PlayerInventory::OFF_HAND_SLOT {
+        } else if let Some(slot) = self.inventory.equipment_slots.get(&slot_index) {
             self.living_entity
-                .send_equipment_changes(&[(EquipmentSlot::OFF_HAND, stack)]);
+                .send_equipment_changes(&[(slot.clone(), stack)]);
         }
     }
 
