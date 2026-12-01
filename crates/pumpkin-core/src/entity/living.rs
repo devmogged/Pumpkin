@@ -1440,6 +1440,60 @@ impl LivingEntity {
         inst.mark_dirty();
     }
 
+    /// Set a named modifier on an attribute and synchronize a changed value to clients.
+    pub fn set_named_attribute_modifier(
+        &self,
+        attribute: &Attributes,
+        id: &str,
+        amount: f64,
+        operation: ModifierOperation,
+        permanent: bool,
+    ) -> bool {
+        let changed = {
+            let mut map = self
+                .attributes
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(instance) = map.get_mut(&attribute.id) else {
+                return false;
+            };
+            instance.set_named_modifier(id, amount, operation, permanent)
+        };
+        if changed {
+            crate::entity::attributes::send_attribute_updates_for_living(
+                self,
+                vec![attribute.clone()],
+            );
+        }
+        true
+    }
+
+    /// Remove a named modifier without changing the base or other modifiers.
+    pub fn remove_named_attribute_modifier(&self, attribute: &Attributes, id: &str) -> bool {
+        let changed = {
+            let mut map = self
+                .attributes
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(instance) = map.get_mut(&attribute.id) else {
+                return false;
+            };
+            if instance.modifiers.iter().any(|modifier| modifier.id == id) {
+                instance.remove_modifier(id);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            crate::entity::attributes::send_attribute_updates_for_living(
+                self,
+                vec![attribute.clone()],
+            );
+        }
+        true
+    }
+
     /// Vanilla `refreshDirtyAttributes`: reports every attribute modified since the last refresh.
     fn refresh_dirty_attributes(&self, caller: &dyn EntityBase) {
         let updated: Vec<u8> = self
