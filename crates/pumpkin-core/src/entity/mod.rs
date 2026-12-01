@@ -2253,6 +2253,25 @@ impl Entity {
         }
     }
 
+    /// Apply the carrier's age-dependent proportions to custom adult dimensions.
+    #[must_use]
+    pub fn native_age_dimensions(
+        entity_type: &EntityType,
+        dimensions: EntityDimensions,
+        baby: bool,
+    ) -> EntityDimensions {
+        let Some(young) = entity_type.baby_dimensions.filter(|_| baby) else {
+            return dimensions;
+        };
+        let adult = Self::type_dimensions(entity_type);
+        let ratio = |young: f32, adult: f32| if adult > 0.0 { young / adult } else { 1.0 };
+        EntityDimensions::new(
+            dimensions.width * ratio(young.width, adult.width),
+            dimensions.height * ratio(young.height, adult.height),
+            dimensions.eye_height * ratio(young.eye_height, adult.eye_height),
+        )
+    }
+
     /// Vanilla `makeBoundingBox`: wind charges sit 0.15 below their position.
     #[must_use]
     pub fn make_bounding_box(
@@ -2441,10 +2460,11 @@ impl Entity {
     /// Vanilla `LivingEntity.getDimensions`: the pose size from data, else the scaled default.
     #[must_use]
     pub fn get_dimensions(&self, pose: EntityPose) -> EntityDimensions {
-        if let Some(dimensions) = self.native_dimensions.load() {
-            return dimensions.scale(self.scale.load());
-        }
         let baby = self.age.load(Relaxed) < 0;
+        if let Some(dimensions) = self.native_dimensions.load() {
+            return Self::native_age_dimensions(self.entity_type, dimensions, baby)
+                .scale(self.scale.load());
+        }
         if let Some(pose_dimensions) = self.entity_type.pose_dimensions(pose, baby) {
             // Vanilla `SLEEPING_DIMENSIONS` is fixed, so it ignores the scale
             if pose == EntityPose::Sleeping {
@@ -7136,6 +7156,19 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_dimensions_follow_carrier_age_and_attribute_scale() {
+        let adult = Entity::type_dimensions(&EntityType::COW);
+        let baby = Entity::age_dimensions(&EntityType::COW, true);
+        let custom = adult.scale(2.0);
+        let actual = Entity::native_age_dimensions(&EntityType::COW, custom, true).scale(1.5);
+        let expected = baby.scale(3.0);
+        assert!((actual.width - expected.width).abs() < 0.0001);
+        assert!((actual.height - expected.height).abs() < 0.0001);
+        assert!((actual.eye_height - expected.eye_height).abs() < 0.0001);
+        assert_eq!(Entity::native_age_dimensions(&EntityType::COW, custom, false), custom);
+    }
 
     #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()
