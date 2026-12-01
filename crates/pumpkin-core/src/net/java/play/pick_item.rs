@@ -1,6 +1,13 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+pub type BlockPickHook = fn(&Arc<Player>, &ItemStack) -> bool;
+static BLOCK_PICK_HOOK: std::sync::OnceLock<BlockPickHook> = std::sync::OnceLock::new();
+
+pub fn install_block_pick_hook(hook: BlockPickHook) -> bool {
+    BLOCK_PICK_HOOK.set(hook).is_ok()
+}
+
 impl JavaClient {
     pub fn handle_pick_item_from_block(
         &self,
@@ -50,6 +57,10 @@ impl JavaClient {
             }
         } else if player.gamemode.load() == GameMode::Creative {
             player.inventory.swap_stack_with_hotbar(stack);
+        } else if let Some(hook) = BLOCK_PICK_HOOK.get() {
+            // Vanilla inventory selection takes precedence. The callback can
+            // provide the exact requested stack from an external inventory.
+            hook(player, &stack);
         }
 
         player.try_send_client_packet(&CSetSelectedSlot::new(
