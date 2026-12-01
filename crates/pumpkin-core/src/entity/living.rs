@@ -3040,7 +3040,13 @@ impl LivingEntity {
 
             self.update_death_stats(&*dyn_self, kill_credit.as_deref());
 
-            self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+            if let Some(sounds) = self.entity.mob_sounds.get() {
+                sounds
+                    .death
+                    .play(&self.entity, dyn_self.sound_source(), 1.0, self.get_pitch());
+            } else {
+                self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+            }
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
@@ -4687,7 +4693,13 @@ impl LivingEntity {
             if let Some(mob) = caller.get_mob() {
                 mob.reset_ambient_sound_time();
             }
-            self.make_voice_sound(caller, self.hurt_sound(caller));
+            if let Some(sounds) = self.entity.mob_sounds.get() {
+                sounds
+                    .hurt
+                    .play(&self.entity, caller.sound_source(), 1.0, self.get_pitch());
+            } else {
+                self.make_voice_sound(caller, self.hurt_sound(caller));
+            }
         }
 
         // Full blocks returned early, so `!blocked || damage > 0` always holds here
