@@ -7800,6 +7800,92 @@ impl World {
             .map(|be| block_entity_nbt(be.as_ref()))
     }
 
+    /// Obtain the durable image of a block entity without generating a chunk.
+    /// The caller must fence mutation, saving and activation for the entire
+    /// cross-file transaction. Loaded chunks first publish their live records.
+    pub async fn durable_block_entity_image(
+        &self,
+        pos: BlockPos,
+    ) -> Result<Option<NbtCompound>, String> {
+        let chunk_pos = pos.chunk_position();
+        let chunk = if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
+            self.snapshot_block_entities(&chunk);
+            self.level
+                .write_chunk_durable(chunk_pos, chunk.clone())
+                .await
+                .map_err(|err| err.to_string())?;
+            chunk
+        } else {
+            let Some(chunk) = self
+                .level
+                .fetch_saved_chunk(chunk_pos)
+                .await
+                .map_err(|err| err.to_string())?
+            else {
+                return Ok(None);
+            };
+            chunk
+        };
+        let image = chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&pos)
+            .cloned();
+        Ok(image)
+    }
+
+    /// Replace an existing block entity record without changing its identity.
+    /// Live custom entities retain their Arc and incarnation. Dormant edits
+    /// operate on the saved chunk and never instantiate the block entity.
+    /// As with durable_block_entity_image, the caller owns mutation fences.
+    pub async fn durable_replace_block_entity(
+        &self,
+        pos: BlockPos,
+        before: &NbtCompound,
+        after: &NbtCompound,
+    ) -> Result<(), String> {
+        let chunk_pos = pos.chunk_position();
+        let chunk = if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
+            self.snapshot_block_entities(&chunk);
+            if let Some((state, incarnation, expected)) = self.content_entity_snapshot(&pos) {
+                if &expected != before
+                    || !self.compare_content_entity(&pos, state, incarnation, before, after)
+                {
+                    return Err("stale or unsupported live block entity".into());
+                }
+            } else {
+                return Err("live block entity does not support exact replacement".into());
+            }
+            chunk
+        } else {
+            let chunk = self
+                .level
+                .fetch_saved_chunk(chunk_pos)
+                .await
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| "missing block chunk".to_owned())?;
+            {
+                let mut records = chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let current = records
+                    .get_mut(&pos)
+                    .ok_or_else(|| "missing block entity".to_owned())?;
+                if current != before {
+                    return Err("stale block entity".into());
+                }
+                *current = after.clone();
+            }
+            chunk
+        };
+        self.level
+            .write_chunk_durable(chunk_pos, chunk)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
     /// Snapshot a loaded custom entity with its exact block state and process-local
     /// incarnation. The latter prevents ABA replacement at the same position.
     pub fn content_entity_snapshot(

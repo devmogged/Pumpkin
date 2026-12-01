@@ -1116,6 +1116,37 @@ impl Level {
         }
     }
 
+    /// Fetch a saved chunk without generating terrain or publishing it into
+    /// the active chunk map. Callers must fence concurrent chunk activation.
+    pub async fn fetch_saved_chunk(
+        &self,
+        pos: Vector2<i32>,
+    ) -> Result<Option<SyncChunk>, ChunkReadingError> {
+        let (tx, mut rx) = mpsc::channel(1);
+        self.chunk_saver
+            .fetch_chunks(&self.level_folder, &[pos], tx)
+            .await;
+        match rx.recv().await {
+            Some(LoadedData::Loaded(chunk)) => Ok(Some(chunk)),
+            Some(LoadedData::Missing(_)) => Ok(None),
+            Some(LoadedData::Error((_, err))) => Err(err),
+            None => Err(ChunkReadingError::IoError(std::io::Error::other(
+                "chunk read ended without a result",
+            ))),
+        }
+    }
+
+    /// Flush the exact fenced chunk snapshot and acknowledge the region write.
+    pub async fn write_chunk_durable(
+        &self,
+        pos: Vector2<i32>,
+        chunk: SyncChunk,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        self.chunk_saver
+            .save_chunk_durable(&self.level_folder, pos, chunk)
+            .await
+    }
+
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
         if chunks_to_write.is_empty() {
             return;
