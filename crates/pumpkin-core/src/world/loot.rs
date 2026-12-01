@@ -430,7 +430,7 @@ pub fn generate_loot_with_context(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
-    generation::generate(generation::Table::Static(table), None, seed, params)
+    generation::generate(generation::Table::Static(table), None, &[], seed, params)
 }
 pub use generate_loot as generate_chest_loot;
 #[must_use]
@@ -443,7 +443,7 @@ pub fn generate_dynamic_loot_with_context(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
-    generation::generate(generation::Table::Dynamic(table), None, seed, params)
+    generation::generate(generation::Table::Dynamic(table), None, &[], seed, params)
 }
 
 /// A handle to either a compile-time static loot table or a datapack dynamic loot table.
@@ -452,6 +452,7 @@ pub enum LootTableHandle {
     Static(&'static LootTable),
     Dynamic(std::sync::Arc<DynamicLootTable>),
     Named(String, Box<Self>),
+    Augmented(Box<Self>, Vec<Self>),
 }
 
 impl From<&'static LootTable> for LootTableHandle {
@@ -471,11 +472,20 @@ impl LootTableHandle {
         Self::Named(key, Box::new(self))
     }
 
+    pub fn with_additions(self, additions: Vec<Self>) -> Self {
+        if additions.is_empty() {
+            self
+        } else {
+            Self::Augmented(Box::new(self), additions)
+        }
+    }
+
     fn table_and_key(&self) -> (generation::Table<'_>, Option<&str>) {
         match self {
             Self::Static(table) => (generation::Table::Static(table), None),
             Self::Dynamic(table) => (generation::Table::Dynamic(table), None),
             Self::Named(key, table) => (table.table_and_key().0, Some(key)),
+            Self::Augmented(table, _) => table.table_and_key(),
         }
     }
     #[must_use]
@@ -585,7 +595,11 @@ pub fn generate_loot_from_handle(
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
     let (table, key) = handle.table_and_key();
-    generation::generate(table, key, seed, params)
+    let additions = match handle {
+        LootTableHandle::Augmented(_, additions) => additions.as_slice(),
+        _ => &[],
+    };
+    generation::generate(table, key, additions, seed, params)
 }
 
 /// Places loot into empty slots of `slots`. Occupied slots stay.

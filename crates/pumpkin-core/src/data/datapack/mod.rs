@@ -6,6 +6,7 @@ pub mod dynamic_registry_loader;
 pub mod dynamic_registry_manager;
 pub mod function_loader;
 pub mod item_modifier_loader;
+mod loot_modifier_loader;
 pub mod loot_table_loader;
 pub mod predicate_loader;
 pub mod recipe_loader;
@@ -96,7 +97,7 @@ pub struct DatapackManager {
     context_int_providers: RwLock<ContextProviderRegistry>,
     context_float_providers: RwLock<ContextProviderRegistry>,
     damage_types: RwLock<DamageTypeRegistry>,
-    loot_tables: RwLock<HashMap<String, Arc<DynamicLootTable>>>,
+    loot_tables: RwLock<loot_modifier_loader::LootRegistry>,
     dynamic_registries: RwLock<HashMap<String, HashMap<String, RegistryEntryData>>>,
     pub dynamic_registry_manager: Arc<dynamic_registry_manager::DynamicRegistryManager>,
     trade_registry: RwLock<TradeRegistry>,
@@ -232,7 +233,7 @@ impl DatapackManager {
             context_int_providers: RwLock::new(HashMap::new()),
             context_float_providers: RwLock::new(HashMap::new()),
             damage_types: RwLock::new(HashMap::new()),
-            loot_tables: RwLock::new(HashMap::new()),
+            loot_tables: RwLock::new(loot_modifier_loader::LootRegistry::default()),
             dynamic_registries: RwLock::new(HashMap::new()),
             dynamic_registry_manager: Arc::new(
                 dynamic_registry_manager::DynamicRegistryManager::new(
@@ -344,10 +345,11 @@ impl DatapackManager {
             &mut acc,
             &mut loaded_packs_vec,
         );
+        let additions = loot_modifier_loader::load(&loaded_packs_vec);
 
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
-        recipe_manager.set_recipes(all_recipes);
+        recipe_manager.set_recipes(resolve_recipe_overrides(all_recipes));
         *self
             .loaded_packs
             .write()
@@ -389,7 +391,11 @@ impl DatapackManager {
         *self
             .loot_tables
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_loot_tables;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            loot_modifier_loader::LootRegistry {
+                tables: all_loot_tables,
+                additions,
+            };
         *self
             .dynamic_registries
             .write()
@@ -758,24 +764,10 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_loot_table(&self, key: &str) -> Option<LootTableHandle> {
-        let full_key = if key.contains(':') {
-            key.to_string()
-        } else {
-            format!("minecraft:{key}")
-        };
-
-        let guard = self
-            .loot_tables
+        self.loot_tables
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if let Some(table) = guard.get(&full_key).or_else(|| guard.get(key)) {
-            return Some(LootTableHandle::Dynamic(table.clone()).named(full_key));
-        }
-
-        pumpkin_data::loot_table::get_loot_table(key)
-            .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))
-            .map(|table| LootTableHandle::Static(table).named(full_key))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
     }
 
     #[must_use]
@@ -784,7 +776,7 @@ impl DatapackManager {
             .loot_tables
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut names: Vec<_> = guard.keys().cloned().collect();
+        let mut names: Vec<_> = guard.tables.keys().cloned().collect();
         names.sort_unstable();
         names
     }
@@ -793,6 +785,7 @@ impl DatapackManager {
         self.loot_tables
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tables
             .insert(key, table);
     }
 
@@ -800,6 +793,7 @@ impl DatapackManager {
         self.loot_tables
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tables
             .remove(key);
     }
 
@@ -2090,8 +2084,6 @@ fn world_pack_dirs(datapacks_dir: &Path) -> Vec<(String, PathBuf)> {
 
 /// Loads the enabled world and feature packs in `DataPacks.Enabled` order, so a later pack
 /// overrides an earlier one like in vanilla `MultiPackResourceManager`.
-// TODO: recipes don't follow that yet: every pack's recipes are appended and lookups take the
-// first match, so an earlier pack wins a duplicate recipe id.
 fn load_enabled_packs(
     datapacks_dir: &Path,
     enabled_packs: &[String],
@@ -2844,6 +2836,23 @@ fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
         return (description, pack_format, known_packs);
     }
     (String::new(), 61, Vec::new())
+}
+
+/// Keep the last definition of each datapack recipe id (highest pack priority).
+/// Unnamed recipes remain independent.
+fn resolve_recipe_overrides(recipes: Vec<DynamicRecipe>) -> Vec<DynamicRecipe> {
+    let mut seen = std::collections::HashSet::new();
+    let mut resolved = recipes
+        .into_iter()
+        .rev()
+        .filter(|recipe| {
+            recipe
+                .recipe_id()
+                .is_none_or(|id| seen.insert(id.to_owned()))
+        })
+        .collect::<Vec<_>>();
+    resolved.reverse();
+    resolved
 }
 
 fn load_recipes_recursive(

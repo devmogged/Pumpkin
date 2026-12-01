@@ -214,6 +214,7 @@ struct Stack {
 pub(super) fn generate(
     table: Table<'_>,
     key: Option<&str>,
+    additions: &[super::LootTableHandle],
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
@@ -235,6 +236,12 @@ pub(super) fn generate(
     };
     let mut stacks = Vec::new();
     generator.table(table, key, &[], &mut stacks);
+    // Global modifiers are applied to the completed root roll, not recursively
+    // to table references. They share the original context and RNG.
+    for addition in additions {
+        let (table, key) = addition.table_and_key();
+        generator.table(table, key, &[], &mut stacks);
+    }
     let mut result = Vec::new();
     for stack in stacks {
         let max_count = i32::from(ItemStack::new(1, stack.item).get_max_stack_size());

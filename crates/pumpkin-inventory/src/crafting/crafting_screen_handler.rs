@@ -17,6 +17,7 @@
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use std::any::Any;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1246,6 +1247,40 @@ pub fn crafting_recipe_identity(definition: GenericRecipe<'_>) -> Option<String>
     }
 }
 
+// Exclusions consult the same immutable recipe snapshot as the outer matcher.
+// Cycles and excessively deep graphs fail closed rather than recurse forever.
+fn excluded_match<'a>(
+    recipe: &'a OwnedCraftingRecipe,
+    by_id: &HashMap<&str, &'a OwnedCraftingRecipe>,
+    matches: &impl Fn(&OwnedCraftingRecipe) -> bool,
+    active: &mut HashSet<*const OwnedCraftingRecipe>,
+    memo: &mut HashMap<*const OwnedCraftingRecipe, Option<bool>>,
+) -> Option<bool> {
+    let ptr = std::ptr::from_ref(recipe);
+    if let Some(result) = memo.get(&ptr) {
+        return *result;
+    }
+    if active.len() >= 32 || !active.insert(ptr) {
+        return None;
+    }
+    let result = (|| {
+        if !matches(recipe) {
+            return Some(false);
+        }
+        for id in recipe.exclusions() {
+            if let Some(other) = by_id.get(id.as_str())
+                && excluded_match(other, by_id, matches, active, memo)?
+            {
+                return Some(false);
+            }
+        }
+        Some(true)
+    })();
+    active.remove(&ptr);
+    memo.insert(ptr, result);
+    result
+}
+
 /// Enumerates every matching recipe in the same order as ordinary crafting.
 /// Returns the number visited; returning `false` from the callback stops early.
 ///
@@ -1310,6 +1345,33 @@ pub fn for_each_matching_crafting_recipe(
 
     if let Some(provider) = provider {
         let dynamic = provider.get_dynamic_recipes();
+        let mut by_id = HashMap::new();
+        // Avoid building an index for packs with no exclusion recipes.
+        if dynamic.iter().any(
+            |recipe| matches!(recipe, DynamicRecipe::Crafting(c) if !c.exclusions().is_empty()),
+        ) {
+            for recipe in &dynamic {
+                if let DynamicRecipe::Crafting(crafting) = recipe
+                    && let Some(id) = recipe.recipe_id()
+                {
+                    by_id.entry(id).or_insert(crafting);
+                }
+            }
+        }
+        let mut memo = HashMap::new();
+        let mut active = HashSet::new();
+        let matches = |recipe: &OwnedCraftingRecipe| {
+            recipe_matches(
+                GenericRecipe::Dynamic(recipe),
+                input_height,
+                input_width,
+                top_x,
+                top_y,
+                count,
+                inventory,
+            )
+            .is_some()
+        };
         for recipe in &dynamic {
             if let DynamicRecipe::Crafting(crafting) = recipe
                 && let Some(mut result) = recipe_matches(
@@ -1321,6 +1383,9 @@ pub fn for_each_matching_crafting_recipe(
                     count,
                     inventory,
                 )
+                && (crafting.exclusions().is_empty()
+                    || excluded_match(crafting, &by_id, &matches, &mut active, &mut memo)
+                        == Some(true))
                 && finish_dynamic(crafting, inventory, &mut result)
             {
                 visited += 1;
@@ -2025,6 +2090,89 @@ mod tests {
     }
 
     #[test]
+    fn exclusion_recipes_filter_uniform_inputs_without_hiding_mixed_matches() {
+        use pumpkin_data::recipes::RecipeCategoryTypes;
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+
+        struct Shards(Vec<DynamicRecipe>);
+        impl RecipeProvider for Shards {
+            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+                self.0.clone()
+            }
+        }
+        let recipe =
+            |id: &str, ingredient: OwnedRecipeIngredient, result: &str, exclusions: Vec<String>| {
+                DynamicRecipe::Crafting(OwnedCraftingRecipe::Shaped {
+                    recipe_id: Some(id.into()),
+                    exclusions,
+                    category: RecipeCategoryTypes::Misc,
+                    group: None,
+                    show_notification: true,
+                    key: vec![('#', ingredient)],
+                    pattern: vec!["##".into(), "##".into()],
+                    result: OwnedRecipeResult {
+                        item_id: result.into(),
+                        count: 1,
+                    },
+                })
+            };
+        let provider = Shards(vec![
+            recipe(
+                "test:mixed",
+                OwnedRecipeIngredient::OneOf(vec![
+                    "minecraft:flint".into(),
+                    "minecraft:amethyst_shard".into(),
+                ]),
+                "minecraft:dirt",
+                vec!["test:uniform".into()],
+            ),
+            recipe(
+                "test:uniform",
+                OwnedRecipeIngredient::Simple("minecraft:flint".into()),
+                "minecraft:glass",
+                vec![],
+            ),
+        ]);
+        let inventory = CraftingInventory::new(2, 2);
+        for slot in 0..4 {
+            inventory.set_stack(slot, ItemStack::new(1, &Item::FLINT));
+        }
+        let matching = |provider: &Shards| {
+            let mut ids = Vec::new();
+            for_each_matching_crafting_recipe(&inventory, Some(provider), |recipe, _| {
+                if let GenericRecipe::Dynamic(_) = recipe {
+                    ids.push(crafting_recipe_identity(recipe).unwrap());
+                }
+                true
+            });
+            ids
+        };
+        assert_eq!(matching(&provider), ["test:uniform"]);
+        inventory.set_stack(3, ItemStack::new(1, &Item::AMETHYST_SHARD));
+        assert_eq!(matching(&provider), ["test:mixed"]);
+        inventory.set_stack(3, ItemStack::new(1, &Item::FLINT));
+        assert_eq!(
+            matching(&Shards(vec![provider.0[0].clone()])),
+            ["test:mixed"]
+        );
+        let cycle = Shards(vec![
+            recipe(
+                "test:a",
+                OwnedRecipeIngredient::Simple("minecraft:flint".into()),
+                "minecraft:dirt",
+                vec!["test:b".into()],
+            ),
+            recipe(
+                "test:b",
+                OwnedRecipeIngredient::Simple("minecraft:flint".into()),
+                "minecraft:glass",
+                vec!["test:a".into()],
+            ),
+        ]);
+        assert!(matching(&cycle).is_empty());
+    }
+
+    #[test]
     fn crafting_conflicts_enumerate_ordered_choices_without_changing_first_match() {
         use pumpkin_data::recipes::RecipeCategoryTypes;
         use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
@@ -2038,6 +2186,7 @@ mod tests {
                     .map(|(index, id)| {
                         DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
                             recipe_id: Some(format!("test:conflict_{index}")),
+                            exclusions: Vec::new(),
                             category: RecipeCategoryTypes::Misc,
                             group: None,
                             ingredients: vec![OwnedRecipeIngredient::Simple(
@@ -2112,6 +2261,7 @@ mod tests {
                     .map(|(ordinal, id)| {
                         DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
                             recipe_id: Some(format!("test:choice_{ordinal}")),
+                            exclusions: Vec::new(),
                             category: RecipeCategoryTypes::Misc,
                             group: None,
                             ingredients: vec![OwnedRecipeIngredient::Simple(
@@ -2221,6 +2371,7 @@ mod tests {
                     .map(|(ordinal, id)| {
                         DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
                             recipe_id: Some(format!("test:reload_{ordinal}")),
+                            exclusions: Vec::new(),
                             category: RecipeCategoryTypes::Misc,
                             group: None,
                             ingredients: vec![OwnedRecipeIngredient::Simple(

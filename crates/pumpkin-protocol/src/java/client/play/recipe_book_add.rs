@@ -1104,6 +1104,7 @@ mod tests {
         let dynamic = |id: &str| {
             DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
                 recipe_id: Some(id.to_owned()),
+                exclusions: Vec::new(),
                 category: RecipeCategoryTypes::Misc,
                 group: None,
                 ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_owned())],

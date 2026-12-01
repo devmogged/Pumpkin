@@ -13,6 +13,9 @@ pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<Dynam
     let recipe_type = raw_type.strip_prefix("minecraft:").unwrap_or(raw_type);
 
     match recipe_type {
+        "quark:exclusion" | "moddedmc:exclusion" => {
+            parse_exclusion(recipe_id, &value).map(DynamicRecipe::Crafting)
+        }
         "crafting_shaped" => parse_shaped(recipe_id, &value).map(DynamicRecipe::Crafting),
         "crafting_shapeless" => parse_shapeless(recipe_id, &value).map(DynamicRecipe::Crafting),
         "crafting_transmute" => parse_transmute(recipe_id, &value).map(DynamicRecipe::Crafting),
@@ -44,6 +47,38 @@ pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<Dynam
         "brewing" => parse_brewing(recipe_id, &value).map(DynamicRecipe::Brewing),
         _ => None,
     }
+}
+
+fn parse_exclusion(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
+    let exclusions = value
+        .get("exclusions")?
+        .as_array()?
+        .iter()
+        .map(|id| {
+            let id = id.as_str()?;
+            pumpkin_util::identifier::Identifier::parse(id).ok()?;
+            Some(normalize_id(id))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if exclusions.contains(&recipe_id) {
+        return None;
+    }
+    let parent = value.get("parent")?;
+    let kind = parent.get("type")?.as_str()?;
+    let mut recipe = match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+        "crafting_shaped" => parse_shaped(recipe_id, parent)?,
+        "crafting_shapeless" => parse_shapeless(recipe_id, parent)?,
+        _ => return None,
+    };
+    match &mut recipe {
+        OwnedCraftingRecipe::Shaped {
+            exclusions: field, ..
+        }
+        | OwnedCraftingRecipe::Shapeless {
+            exclusions: field, ..
+        } => *field = exclusions,
+    }
+    Some(recipe)
 }
 
 fn normalize_id(id: &str) -> String {
@@ -192,6 +227,7 @@ fn parse_shaped(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe>
 
     Some(OwnedCraftingRecipe::Shaped {
         recipe_id: Some(recipe_id),
+        exclusions: Vec::new(),
         category,
         group,
         show_notification,
@@ -217,6 +253,7 @@ fn parse_shapeless(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
 
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),
+        exclusions: Vec::new(),
         category,
         group,
         ingredients,
@@ -300,6 +337,7 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
     });
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),
+        exclusions: Vec::new(),
         category,
         group,
         ingredients: vec![input, material],
@@ -318,6 +356,7 @@ fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
     let result = parse_result(value.get("result")?)?;
     Some(OwnedCraftingRecipe::Dye {
         recipe_id: Some(recipe_id),
+        exclusions: Vec::new(),
         category,
         group,
         target,
@@ -339,6 +378,7 @@ fn parse_decorated_pot(recipe_id: String, value: &Value) -> Option<OwnedCrafting
     let result = parse_result(value.get("result")?)?;
     Some(OwnedCraftingRecipe::Shaped {
         recipe_id: Some(recipe_id),
+        exclusions: Vec::new(),
         category,
         group,
         show_notification: true,
@@ -359,6 +399,7 @@ fn parse_imbue(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> 
     let result = parse_result(value.get("result")?)?;
     Some(OwnedCraftingRecipe::Shaped {
         recipe_id: Some(recipe_id),
+        exclusions: Vec::new(),
         category,
         group,
         show_notification: true,
