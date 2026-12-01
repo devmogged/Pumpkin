@@ -56,6 +56,39 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use uuid::Uuid;
 
+/// Independent carrier overrides installed by the content embedder.
+pub mod carrier_behavior {
+    pub const EGG_LAYING: u8 = 1;
+    pub const FLUTTER: u8 = 2;
+    pub const CURL: u8 = 4;
+    pub const TICK: u8 = 8;
+    pub const TRAVEL: u8 = 16;
+}
+
+pub type EmbeddedMobTick = fn(&dyn EntityBase);
+pub type EmbeddedMobTravel = fn(&dyn EntityBase, Vector3<f64>) -> Option<Vector3<f64>>;
+static EMBEDDED_MOB_TICK: std::sync::OnceLock<EmbeddedMobTick> = std::sync::OnceLock::new();
+static EMBEDDED_MOB_TRAVEL: std::sync::OnceLock<EmbeddedMobTravel> = std::sync::OnceLock::new();
+
+pub fn install_embedded_mob_tick(callback: EmbeddedMobTick) -> bool {
+    EMBEDDED_MOB_TICK.set(callback).is_ok()
+}
+
+pub fn install_embedded_mob_travel(callback: EmbeddedMobTravel) -> bool {
+    EMBEDDED_MOB_TRAVEL.set(callback).is_ok()
+}
+
+pub(crate) fn embedded_mob_travel(
+    caller: &dyn EntityBase,
+    input: Vector3<f64>,
+) -> Option<Vector3<f64>> {
+    let mob = caller.get_mob()?.get_mob_entity();
+    if !mob.carrier_behavior_disabled(carrier_behavior::TRAVEL) {
+        return None;
+    }
+    EMBEDDED_MOB_TRAVEL.get()?(caller, input)
+}
+
 pub mod bat;
 pub mod blaze;
 pub mod breeze;
@@ -142,7 +175,7 @@ pub struct MobEntity {
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
     pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
-    pub target: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    target: std::sync::Mutex<Option<(i32, Weak<dyn EntityBase>)>>,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
     pub sensing: std::sync::Mutex<Sensing>,
     pub move_control: std::sync::Mutex<Box<dyn MoveControlTrait>>,
@@ -166,6 +199,7 @@ pub struct MobEntity {
     pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
     mob_flags: AtomicU8,
+    carrier_overrides: AtomicU8,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
 const DEFAULT_ATTACK_REACH: f64 = 0.828_285_648_512_600_4;
@@ -182,6 +216,14 @@ const EXPERIENCE_EQUIPMENT_SLOTS: [EquipmentSlot; 7] = [
     EquipmentSlot::HEAD,
     EquipmentSlot::BODY,
 ];
+
+type TargetChangeHook = fn(&MobEntity, Option<i32>, Option<i32>);
+static TARGET_CHANGE_HOOK: std::sync::OnceLock<TargetChangeHook> = std::sync::OnceLock::new();
+
+/// Install a process-wide observer of committed target changes.
+pub fn install_target_change_hook(hook: TargetChangeHook) -> bool {
+    TARGET_CHANGE_HOOK.set(hook).is_ok()
+}
 
 impl MobEntity {
     /// Vanilla `Mob.getNavigation`/`getMoveControl`: a rider steering a mob drives that mob.
@@ -326,7 +368,17 @@ impl MobEntity {
             pending_riders: std::sync::Mutex::new(Vec::new()),
             pending_vehicle: std::sync::Mutex::new(None),
             mob_flags: AtomicU8::new(0),
+            carrier_overrides: AtomicU8::new(0),
         }
+    }
+
+    /// Configure transient carrier overrides when a managed mob joins the world.
+    pub fn set_carrier_overrides(&self, flags: u8) {
+        self.carrier_overrides.store(flags, Relaxed);
+    }
+
+    pub fn carrier_behavior_disabled(&self, flag: u8) -> bool {
+        self.carrier_overrides.load(Relaxed) & flag != 0
     }
 
     pub fn set_home_to(&self, center: BlockPos, radius: i32) {
@@ -896,21 +948,41 @@ impl MobEntity {
         reason = "matches Mob::apply_mob_target and Wasm host callers"
     )]
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
+        let (previous, next) = self.replace_target(target.as_ref());
+        self.notify_target_change(previous, next);
+    }
+
+    fn replace_target(&self, target: Option<&Arc<dyn EntityBase>>) -> (Option<i32>, Option<i32>) {
         let mut t = self
             .target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *t = target.as_ref().map(Arc::downgrade);
+        let previous = t.as_ref().map(|(id, _)| *id);
+        let next = target.map(|entity| entity.get_entity().entity_id);
+        *t = target.map(|entity| (entity.get_entity().entity_id, Arc::downgrade(entity)));
+        (previous, next)
+    }
+
+    fn notify_target_change(&self, previous: Option<i32>, next: Option<i32>) {
+        if previous != next
+            && let Some(hook) = TARGET_CHANGE_HOOK.get()
+        {
+            hook(self, previous, next);
+        }
+    }
+
+    /// The stored weak target, including targets no longer valid for combat.
+    pub(crate) fn raw_target(&self) -> Option<Weak<dyn EntityBase>> {
+        self.target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|(_, target)| target.clone())
     }
 
     /// The target, checked again on every read so a player who turns creative is dropped.
     pub fn get_target(&self) -> Option<Arc<dyn EntityBase>> {
-        let target = self
-            .target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade)?;
+        let target = self.raw_target()?.upgrade()?;
         (EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
             && self.living_entity.can_attack(target.as_ref()))
         .then_some(target)
@@ -1482,7 +1554,8 @@ impl MobEntity {
         let living = &self.living_entity;
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
-        if !mob.has_audited_tick()
+        if self.carrier_behavior_disabled(carrier_behavior::TICK | carrier_behavior::TRAVEL)
+            || !mob.has_audited_tick()
             || !living
                 .active_effects
                 .lock()
@@ -2428,7 +2501,14 @@ pub trait Mob: EntityBase + Send + Sync {
                 < mob.ambient_sound_time.fetch_add(1, Relaxed)
         {
             self.reset_ambient_sound_time();
-            self.play_ambient_sound();
+            let living = &mob.living_entity;
+            if let Some(sounds) = living.entity.mob_sounds.get() {
+                sounds
+                    .ambient
+                    .play(&living.entity, self.sound_source(), 1.0, living.get_pitch());
+            } else {
+                self.play_ambient_sound();
+            }
         }
     }
 
@@ -3061,7 +3141,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn is_flapping(&self) -> bool {
-        self.mob_is_flapping()
+        !self
+            .get_mob_entity()
+            .carrier_behavior_disabled(carrier_behavior::FLUTTER)
+            && self.mob_is_flapping()
     }
 
     fn on_flap(&self) {
@@ -3222,6 +3305,13 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
         mob_entity.living_entity.tick(caller, server);
         self.post_tick();
+        if mob_entity.carrier_behavior_disabled(carrier_behavior::TICK)
+            && mob_entity.living_entity.entity.is_alive()
+            && !mob_entity.living_entity.is_dead_or_dying()
+            && let Some(callback) = EMBEDDED_MOB_TICK.get()
+        {
+            callback(caller);
+        }
         if mob_entity.living_entity.entity.tick_count.load(Relaxed)
             % MobEntity::CONTROL_FLAGS_UPDATE_INTERVAL
             == 0

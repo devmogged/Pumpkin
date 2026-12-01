@@ -733,6 +733,140 @@ impl VillagerEntity {
         self.add_trades(profession, level);
     }
 
+    /// Assign the profession associated with a workstation's default block state.
+    /// Experienced villagers and nitwits retain their profession.
+    pub fn set_merchant_workstation(&self, state: u16) -> bool {
+        if self.is_trading.load(Ordering::Relaxed) {
+            return false;
+        }
+        let data = *self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.xp.load(Ordering::Relaxed) > 0
+            || data.profession_enum() == VillagerProfession::Nitwit
+        {
+            return false;
+        }
+        let profession = pumpkin_data::poi_type::PoiType::from_state_id(state)
+            .and_then(VillagerProfession::from_held_job_site)
+            .unwrap_or(VillagerProfession::None);
+        self.set_villager_data(VillagerData::new(
+            data.type_enum(),
+            profession,
+            data.level.0,
+        ));
+        true
+    }
+
+    /// Populate a merchant's initially empty offer list from the native trade registry.
+    pub fn ensure_merchant_offers(&self) -> bool {
+        let data = *self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let profession = data.profession_enum();
+        if matches!(
+            profession,
+            VillagerProfession::None | VillagerProfession::Nitwit
+        ) || self.get_entity().age.load(Ordering::Relaxed) < 0
+            || self.mob_entity.living_entity.is_dead_or_dying()
+        {
+            return false;
+        }
+        if self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            self.generate_trades(profession, data.level.0);
+        }
+        !self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    /// Advance one career level if the recorded XP permits it, retaining earlier offers.
+    pub fn advance_merchant_career_if_eligible(&self) -> bool {
+        let data = *self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(
+            data.profession_enum(),
+            VillagerProfession::None | VillagerProfession::Nitwit
+        ) || !can_level_up(data.level.0)
+            || self.xp.load(Ordering::Relaxed) < get_max_xp_per_level(data.level.0)
+        {
+            return false;
+        }
+        self.increase_profession_level_on_update
+            .store(false, Ordering::Relaxed);
+        self.increase_merchant_career();
+        true
+    }
+
+    /// Reroll the offers of the untraded villager in the player's current merchant screen.
+    pub fn cycle_merchant_offers(&self, player: &Arc<Player>) -> bool {
+        if self.xp.load(Ordering::Relaxed) != 0 {
+            return false;
+        }
+        let Some((uuid, sync_id)) = *self
+            .trading_player
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        else {
+            return false;
+        };
+        if uuid != player.get_entity().entity_uuid {
+            return false;
+        }
+        let data = *self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let profession = data.profession_enum();
+        if matches!(
+            profession,
+            VillagerProfession::None | VillagerProfession::Nitwit
+        ) {
+            return false;
+        }
+        let screen = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        {
+            let mut screen = screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if screen.sync_id() != sync_id {
+                return false;
+            }
+            let Some(handler) = screen.as_any_mut().downcast_mut::<MerchantScreenHandler>() else {
+                return false;
+            };
+            if handler.has_active_offer() {
+                return false;
+            }
+            self.generate_trades(profession, data.level.0);
+            self.update_special_prices(player);
+            handler.offers.clone_from(
+                &self
+                    .offers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            handler.update_result_slot();
+        }
+        self.resend_offers_to_player(player);
+        true
+    }
+
     #[must_use]
     pub fn get_player_reputation(&self, player: &Player) -> i32 {
         self.gossips

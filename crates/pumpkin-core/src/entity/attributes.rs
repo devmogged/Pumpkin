@@ -146,6 +146,41 @@ impl AttributeInstance {
         self.mark_dirty();
     }
 
+    /// Set a named modifier and its persistence. Return whether anything changed.
+    pub fn set_named_modifier(
+        &mut self,
+        id: &str,
+        amount: f64,
+        operation: ModifierOperation,
+        permanent: bool,
+    ) -> bool {
+        let saved = self
+            .permanent_modifiers
+            .iter()
+            .any(|existing| existing == id);
+        if saved == permanent
+            && self.modifiers.iter().any(|existing| {
+                existing.id == id
+                    && existing.amount.to_bits() == amount.to_bits()
+                    && existing.operation == operation
+            })
+        {
+            return false;
+        }
+        let modifier = Modifier {
+            id: id.to_string(),
+            amount,
+            operation,
+        };
+        if permanent {
+            self.add_or_replace_permanent_modifier(modifier);
+        } else {
+            self.permanent_modifiers.retain(|existing| existing != id);
+            self.add_or_replace_modifier(modifier);
+        }
+        true
+    }
+
     fn pack(&self, attribute: &Attributes) -> NbtCompound {
         let mut packed = NbtCompound::new();
         packed.put_string("id", attribute.name.to_string());
@@ -432,6 +467,33 @@ mod tests {
     use super::*;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::entity::EntityType;
+
+    #[test]
+    fn named_modifier_replacement_and_persistence_preserve_other_modifiers() {
+        let mut instance = AttributeInstance::new(0.1);
+        instance.add_or_replace_modifier(Modifier {
+            id: "minecraft:sprinting".into(),
+            amount: 0.3,
+            operation: ModifierOperation::MultiplyTotal,
+        });
+        let id = "test:boots";
+        assert!(instance.set_named_modifier(id, 0.1, ModifierOperation::Add, true));
+        assert!((instance.value() - 0.26).abs() < 1e-9);
+        assert!(!instance.set_named_modifier(id, 0.1, ModifierOperation::Add, true));
+        assert!(instance.set_named_modifier(id, 0.2, ModifierOperation::Add, true));
+        assert!((instance.value() - 0.39).abs() < 1e-9);
+        let saved = instance.pack(&Attributes::MOVEMENT_SPEED);
+        let mut restored = AttributeInstance::new(0.0);
+        restored.apply(&saved);
+        assert!((restored.value() - 0.3).abs() < 1e-9);
+        assert!(instance.set_named_modifier(id, 0.2, ModifierOperation::Add, false));
+        let mut restored = AttributeInstance::new(0.0);
+        restored.apply(&instance.pack(&Attributes::MOVEMENT_SPEED));
+        assert!((restored.value() - 0.1).abs() < 1e-9);
+        instance.remove_modifier(id);
+        assert!((instance.value() - 0.13).abs() < 1e-9);
+        assert!((instance.base_value - 0.1).abs() < 1e-9);
+    }
 
     #[test]
     fn player_base_attributes() {
