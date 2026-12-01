@@ -1057,10 +1057,21 @@ impl Server {
 
     /// Adds player to `world` unless shutdown already closed admission.
     fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
-        let closed = self
-            .admission_closed
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock_admission = || {
+            self.admission_closed
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let mut closed = lock_admission();
+        if let Some(client) = player.client.java() {
+            if *closed {
+                return false;
+            }
+            // Packet observers may run during enqueue. Release the lock before dispatch.
+            drop(closed);
+            world.queue_java_login(client, player, self);
+            closed = lock_admission();
+        }
         !*closed && world.add_player(player).is_ok()
     }
 

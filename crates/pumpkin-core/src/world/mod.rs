@@ -4078,6 +4078,67 @@ impl World {
         server.notify_update_if_op(player);
     }
 
+    /// Queues Login before world ticks or broadcasts can see the joining player.
+    pub(crate) fn queue_java_login(&self, client: &JavaClient, player: &Player, server: &Server) {
+        let dimensions: Vec<ResourceLocation> = server
+            .dimensions
+            .iter()
+            .map(|d| ResourceLocation::from(d.minecraft_name))
+            .collect();
+        let last_death_location = player
+            .last_death_location
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        client.try_send_packet(&CLogin::new(
+            player.entity_id(),
+            server.basic_config.hardcore,
+            &dimensions,
+            server
+                .advanced_config
+                .networking
+                .java
+                .max_players
+                .try_into()
+                .unwrap_or(u16::MAX.into()),
+            server
+                .advanced_config
+                .networking
+                .java
+                .view_distance
+                .get()
+                .into(), // TODO: view distance
+            server
+                .advanced_config
+                .networking
+                .java
+                .simulation_distance
+                .get()
+                .into(), // TODO: sim view distance
+            false,
+            true,
+            false,
+            PlayerSpawnData::new(
+                self.dimension.clone(),
+                biome::hash_seed(self.level.seed.0),
+                player.gamemode.load() as u8,
+                player
+                    .previous_gamemode
+                    .load()
+                    .map_or(-1, |gamemode| gamemode as i8),
+                false,
+                self.is_flat(),
+                last_death_location,
+                VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
+                self.sea_level.into(),
+            )
+            .with_dimension_type_id(VarInt(self.level.dimension_type_id)),
+            server.advanced_config.networking.java.online_mode,
+            // Keep this true to avoid the report warning when joining.
+            true,
+        ));
+    }
+
     #[expect(clippy::too_many_lines)]
     pub async fn spawn_java_player(
         &self,
@@ -4085,79 +4146,15 @@ impl World {
         player: &Arc<Player>,
         server: &Arc<Server>,
     ) {
-        let dimensions: Vec<ResourceLocation> = server
-            .dimensions
-            .iter()
-            .map(|d| ResourceLocation::from(d.minecraft_name))
-            .collect();
-
-        // This code follows the vanilla packet order
+        let Some(client) = player.client.java() else {
+            return;
+        };
         let entity_id = player.entity_id();
         let gamemode = player.gamemode.load();
         debug!(
             "spawning player {}, entity id {}",
             player.gameprofile.name, entity_id
         );
-
-        let Some(client) = player.client.java() else {
-            return;
-        };
-        let last_death_location = player
-            .last_death_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        // Send the login packet for our new player
-        client
-            .send_packet(&CLogin::new(
-                entity_id,
-                base_config.hardcore,
-                &dimensions,
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .max_players
-                    .try_into()
-                    .unwrap_or(u16::MAX.into()),
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .view_distance
-                    .get()
-                    .into(), //  TODO: view distance
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .simulation_distance
-                    .get()
-                    .into(), // TODO: sim view dinstance
-                false,
-                true,
-                false,
-                PlayerSpawnData::new(
-                    self.dimension.clone(),
-                    biome::hash_seed(self.level.seed.0), // seed
-                    gamemode as u8,
-                    player
-                        .previous_gamemode
-                        .load()
-                        .map_or(-1, |gamemode| gamemode as i8),
-                    false,
-                    self.is_flat(),
-                    last_death_location,
-                    VarInt(player.get_entity().portal_cooldown.load(Ordering::Relaxed) as i32),
-                    self.sea_level.into(),
-                )
-                .with_dimension_type_id(VarInt(self.level.dimension_type_id)),
-                server.advanced_config.networking.java.online_mode,
-                // This should stay true even when reports are disabled.
-                // It prevents the annoying popup when joining the server.
-                true,
-            ))
-            .await;
 
         // tab list before `level.addNewPlayer`.
         // Java drops a player spawn whose info entry is missing and never retries,
