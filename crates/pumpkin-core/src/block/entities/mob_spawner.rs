@@ -9,7 +9,7 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use crate::{
     block::entities::BlockEntity,
-    entity::mob::spawn::finalize_spawn,
+    entity::{EntityBase, mob::spawn::finalize_spawn},
     item::items::spawn_egg::{CUSTOM_SPAWN_KIND, create_spawn_target, matches_spawn_target},
     world::World,
 };
