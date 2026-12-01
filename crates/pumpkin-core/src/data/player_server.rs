@@ -43,6 +43,19 @@ impl ServerPlayerData {
         self.storage.get_data_path().parent()?.parent()
     }
 
+    /// Read the persisted snapshot without invoking login recovery. The caller
+    /// must exclude concurrent player mutation when using this for a journal.
+    pub fn load_persisted_data(
+        &self,
+        uuid: &uuid::Uuid,
+    ) -> Result<Option<NbtCompound>, PlayerDataError> {
+        if !self.storage.is_save_enabled() {
+            return Err(PlayerDataError::Nbt("player saving disabled".into()));
+        }
+        let (found, data) = self.storage.load_player_data(uuid)?;
+        Ok(found.then_some(data))
+    }
+
     fn snapshot(&self, player: &Player, cursor: &ItemStack) -> (u64, NbtCompound) {
         let order = self.storage.reserve_snapshot();
         let mut nbt = NbtCompound::new();
