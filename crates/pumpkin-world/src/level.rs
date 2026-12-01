@@ -503,15 +503,17 @@ impl Level {
     }
 
     pub(crate) async fn flush_saved_regions(&self) -> Result<(), String> {
-        let entities = self.loaded_entity_chunks.iter()
+        let entities = self
+            .loaded_entity_chunks
+            .iter()
             .map(|chunk| (*chunk.key(), chunk.value().clone()))
             .collect();
-        self.entity_saver.save_chunks(&self.level_folder, entities).await
+        self.entity_saver
+            .save_chunks(&self.level_folder, entities)
+            .await
             .map_err(|err| err.to_string())?;
-        let (chunks, entities) = tokio::join!(
-            self.chunk_saver.flush_all(),
-            self.entity_saver.flush_all(),
-        );
+        let (chunks, entities) =
+            tokio::join!(self.chunk_saver.flush_all(), self.entity_saver.flush_all(),);
         chunks.and(entities)
     }
 
@@ -1255,11 +1257,17 @@ mod tests {
             Dimension::OVERWORLD,
         );
         let (tx, mut rx) = mpsc::channel(1);
-        reopened.chunk_saver.fetch_chunks(&reopened.level_folder, &[pos], tx).await;
+        reopened
+            .chunk_saver
+            .fetch_chunks(&reopened.level_folder, &[pos], tx)
+            .await;
         let Some(LoadedData::Loaded(saved_block)) = rx.recv().await else {
             panic!("block chunk was not persisted");
         };
-        assert_eq!(saved_block.get_block_absolute_y(0, 64, 0), Some(Block::STONE.default_state.id));
+        assert_eq!(
+            saved_block.get_block_absolute_y(0, 64, 0),
+            Some(Block::STONE.default_state.id)
+        );
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;

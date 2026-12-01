@@ -353,7 +353,12 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
 
     async fn flush_entries(&self, sync: bool, only_due: bool) -> Result<(), String> {
         let entries = self.entries();
-        let pending = join_all(entries.iter().map(|entry| entry.save_pending(self.config.clone()))).await;
+        let pending = join_all(
+            entries
+                .iter()
+                .map(|entry| entry.save_pending(self.config.clone())),
+        )
+        .await;
         let result = run_blocking(move || {
             let mut result = Ok(());
             for entry in entries {
@@ -366,7 +371,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         })
         .await;
         let flushed = result.map_err(|_| "Region flush task failed".to_owned())?;
-        pending.into_iter().find_map(Result::err)
+        pending
+            .into_iter()
+            .find_map(Result::err)
             .map_or(flushed, |err| Err(err.to_string()))
     }
 }

@@ -1369,7 +1369,11 @@ impl GenerationSchedule {
             }
             while let Some(reply) = level.flush_requests.pop() {
                 self.save_all_chunk(false);
-                if self.io_write.blocking_send(WriteRequest::Flush(reply)).is_err() {
+                if self
+                    .io_write
+                    .blocking_send(WriteRequest::Flush(reply))
+                    .is_err()
+                {
                     error!("Region writer stopped during manual save");
                 }
             }
