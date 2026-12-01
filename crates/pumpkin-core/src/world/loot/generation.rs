@@ -231,6 +231,7 @@ pub(super) fn generate(
         visited: HashSet::new(),
         has_silk_touch,
         has_shears,
+        suppress_append: false,
     };
     let mut stacks = Vec::new();
     generator.table(table, key, &[], &mut stacks);
@@ -261,6 +262,7 @@ struct Generator<'a, 'b> {
     visited: HashSet<*const ()>,
     has_silk_touch: bool,
     has_shears: bool,
+    suppress_append: bool,
 }
 
 fn chain<'a>(functions: Functions<'a>, outer: &[Functions<'a>]) -> Vec<Functions<'a>> {
@@ -336,7 +338,9 @@ impl Generator<'_, '_> {
         for pool in table.pools() {
             self.pool(pool, &chain, output);
         }
-        if let (Some(key), Some(hook)) = (key, super::LOOT_APPEND.get()) {
+        if !self.suppress_append
+            && let (Some(key), Some(hook)) = (key, super::LOOT_APPEND.get())
+        {
             for pool in hook(key, self.params) {
                 if pool.chance > 0.0 && self.rng.next_f64() < pool.chance {
                     self.emit(
@@ -350,6 +354,32 @@ impl Generator<'_, '_> {
                     );
                 }
             }
+        }
+        if !self.suppress_append
+            && let (Some(key), Some(hook)) = (key, super::LOOT_APPEND_TABLES.get())
+        {
+            let additions = hook(key, self.params);
+            // These are raw nested evaluations, not another global-modifier
+            // dispatch. A recursive table reference is still detected normally.
+            self.suppress_append = true;
+            for addition in additions {
+                let handle = self.params.world.map_or_else(
+                    || get_loot_table(&addition.key),
+                    |world| world.get_loot_table(&addition.key),
+                );
+                if let Some(handle) = handle {
+                    let (table, key) = handle.table_and_key();
+                    let modifiers = if addition.inherit_modifiers {
+                        chain.as_slice()
+                    } else {
+                        &[]
+                    };
+                    self.table(table, key, modifiers, output);
+                } else {
+                    tracing::warn!("Unknown appended loot table {}", addition.key);
+                }
+            }
+            self.suppress_append = false;
         }
         self.visited.remove(&identity);
     }

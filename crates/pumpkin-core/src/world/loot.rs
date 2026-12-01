@@ -30,6 +30,21 @@ pub fn install_loot_append_hook(hook: LootAppendHook) -> bool {
     LOOT_APPEND.set(hook).is_ok()
 }
 
+/// Append a native loot table using the current generation context and RNG.
+pub struct LootAppendTable {
+    pub key: String,
+    /// Ordinary nested pool references inherit the parent modifiers. Raw
+    /// post-generation additions do not.
+    pub inherit_modifiers: bool,
+}
+
+type LootAppendTableHook = fn(&str, &LootContextParameters<'_>) -> Vec<LootAppendTable>;
+static LOOT_APPEND_TABLES: std::sync::OnceLock<LootAppendTableHook> = std::sync::OnceLock::new();
+
+pub fn install_loot_append_table_hook(hook: LootAppendTableHook) -> bool {
+    LOOT_APPEND_TABLES.set(hook).is_ok()
+}
+
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
     pub world: Option<&'a World>,
