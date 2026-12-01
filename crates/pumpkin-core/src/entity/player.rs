@@ -9510,6 +9510,10 @@ impl MessageCache {
 }
 
 impl InventoryPlayer for Player {
+    fn requires_durable_menu_checkpoint(&self) -> bool {
+        self.client.should_persist_player_data()
+    }
+
     fn prepare_menu_save(
         &self,
         cursor: &ItemStack,

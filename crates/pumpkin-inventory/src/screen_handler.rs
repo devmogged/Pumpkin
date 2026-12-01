@@ -140,6 +140,12 @@ pub trait InventoryPlayer: Send + Sync {
     fn prepare_menu_save(&self, _cursor: &ItemStack) -> Option<crate::native_menu::MenuSave<'_>> {
         None
     }
+
+    /// Real persistent players must not fall back to an archive-only commit
+    /// when the player checkpoint is unavailable.
+    fn requires_durable_menu_checkpoint(&self) -> bool {
+        false
+    }
     /// Drops an item into the world.
     ///
     /// # Arguments

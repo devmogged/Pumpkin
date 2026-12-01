@@ -278,7 +278,10 @@ pub fn settle_cursor(
     cursor: &Mutex<ItemStack>,
     persist: &PersistMenu,
 ) {
-    let old = cursor.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let old = cursor
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     if old.is_empty() {
         return;
     }
@@ -297,17 +300,20 @@ pub fn settle_cursor(
     let mut effects = Vec::new();
     after.record_equipment_changes(&before, inventory, &mut effects);
     if after.commit(inventory, &before, |after| {
-        persist(player, &MenuTransfer {
-            before_container: &[],
-            after_container: &[],
-            overflow: &[],
-            before_player: &before,
-            after_player: after,
-            before_cursor: &old,
-            after_cursor: &remaining,
-            drops: &[],
-            player_save: save.as_ref(),
-        })
+        persist(
+            player,
+            &MenuTransfer {
+                before_container: &[],
+                after_container: &[],
+                overflow: &[],
+                before_player: &before,
+                after_player: after,
+                before_cursor: &old,
+                after_cursor: &remaining,
+                drops: &[],
+                player_save: save.as_ref(),
+            },
+        )
     }) {
         *cursor.lock().unwrap_or_else(PoisonError::into_inner) = remaining;
         for effect in effects {
@@ -635,7 +641,13 @@ impl ScreenHandler for NativeMenu {
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        settle_cursor(player, &self.player_inventory, &self.trial_player, &self.inner.get_behaviour().cursor_stack, &*self.persist);
+        settle_cursor(
+            player,
+            &self.player_inventory,
+            &self.trial_player,
+            &self.inner.get_behaviour().cursor_stack,
+            &*self.persist,
+        );
     }
 
     fn send_content_updates(&mut self) {

@@ -52,6 +52,26 @@ impl CraftingScreenHandler<CraftingInventory> for PlayerScreenHandler {}
 
 // TODO: Fully implement this
 impl PlayerScreenHandler {
+    /// Disconnect saves the remaining cursor together with the inventory. Do
+    /// not turn a retained native-menu cursor into an unjournaled item entity
+    /// merely because the player has no free inventory slot.
+    pub fn close_for_disconnect(&mut self, player: &dyn InventoryPlayer) {
+        {
+            let mut cursor = self
+                .behaviour
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !cursor.is_empty() {
+                player.get_inventory().insert_stack_anywhere(&mut cursor);
+                if cursor.is_empty() {
+                    *cursor = ItemStack::EMPTY.clone();
+                }
+            }
+        }
+        self.drop_inventory(player, self.crafting_inventory.clone());
+    }
+
     /// Equipment slot order for armor display.
     const EQUIPMENT_SLOT_ORDER: [EquipmentSlot; 4] = [
         EquipmentSlot::HEAD,

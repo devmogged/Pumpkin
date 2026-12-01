@@ -39,6 +39,10 @@ pub struct ServerPlayerData {
 }
 
 impl ServerPlayerData {
+    pub fn save_root(&self) -> Option<&std::path::Path> {
+        self.storage.get_data_path().parent()?.parent()
+    }
+
     fn snapshot(&self, player: &Player, cursor: &ItemStack) -> (u64, NbtCompound) {
         let order = self.storage.reserve_snapshot();
         let mut nbt = NbtCompound::new();
@@ -157,12 +161,29 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+            player
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .on_closed(player.as_ref());
+            player.on_handled_screen_closed();
+            return Ok(());
+        }
+        let base: Arc<std::sync::Mutex<dyn ScreenHandler>> = player.player_screen_handler.clone();
+        let current = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !Arc::ptr_eq(&base, &current) {
+            player.on_handled_screen_closed();
+        }
         player
             .player_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .on_closed(player.as_ref());
-        player.on_handled_screen_closed();
+            .close_for_disconnect(player.as_ref());
 
         self.extract_data_and_save_player(player)
     }
@@ -250,10 +271,7 @@ impl ServerPlayerData {
         if let Some(recover) = RECOVERY.get() {
             let (found, data) = self.storage.load_player_data(uuid)?;
             let root = self
-                .storage
-                .get_data_path()
-                .parent()
-                .and_then(std::path::Path::parent)
+                .save_root()
                 .ok_or_else(|| PlayerDataError::Nbt("missing save root".into()))?;
             return recover(self, root, uuid, found.then_some(data));
         }
