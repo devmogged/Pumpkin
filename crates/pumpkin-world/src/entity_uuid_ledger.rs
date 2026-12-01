@@ -25,7 +25,7 @@ use crate::chunk::{
 #[derive(Default)]
 struct Ledger {
     chunks: FxHashMap<Vector2<i32>, FxHashSet<Uuid>>,
-    dormant: FxHashMap<Uuid, usize>,
+    dormant: FxHashMap<Uuid, FxHashSet<Vector2<i32>>>,
     unloading: FxHashMap<Uuid, usize>,
     complete: bool,
 }
@@ -34,7 +34,12 @@ impl Ledger {
     fn clear_chunk(&mut self, pos: Vector2<i32>) {
         if let Some(ids) = self.chunks.remove(&pos) {
             for id in ids {
-                decrement(&mut self.dormant, id);
+                if let Some(locations) = self.dormant.get_mut(&id) {
+                    locations.remove(&pos);
+                    if locations.is_empty() {
+                        self.dormant.remove(&id);
+                    }
+                }
             }
         }
     }
@@ -46,7 +51,7 @@ impl Ledger {
             if let Some(id) = record.get_uuid("UUID")
                 && ids.insert(id)
             {
-                *self.dormant.entry(id).or_default() += 1;
+                self.dormant.entry(id).or_default().insert(pos);
             }
             if let Some(passengers) = record.get_list("Passengers") {
                 pending.extend(passengers.iter().filter_map(|tag| match tag {
@@ -153,6 +158,32 @@ impl EntityUuidLedger {
             || live()
     }
 
+    /// None means absence cannot be established while indexing or unloading.
+    /// Multiple locations are returned intact so callers reject ambiguous identity.
+    pub(crate) fn dormant_locations(&self, id: Uuid) -> Option<Vec<Vector2<i32>>> {
+        self.locations(id, || ()).map(|(_, dormant)| dormant)
+    }
+
+    pub(crate) fn locations<T>(
+        &self,
+        id: Uuid,
+        live: impl FnOnce() -> T,
+    ) -> Option<(T, Vec<Vector2<i32>>)> {
+        let ledger = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !ledger.complete || ledger.unloading.contains_key(&id) {
+            return None;
+        }
+        let dormant = ledger.dormant.get(&id).map_or_else(Vec::new, |locations| {
+            let mut locations: Vec<_> = locations.iter().copied().collect();
+            locations.sort_unstable_by_key(|pos| (pos.x, pos.y));
+            locations
+        });
+        Some((live(), dormant))
+    }
+
     pub(crate) fn unload(&self) -> UnloadingUuids<'_> {
         UnloadingUuids {
             ledger: self,
@@ -222,11 +253,15 @@ mod tests {
         ledger.replace_chunk(first, &[root]);
         ledger.replace_chunk(second, &[record(id)]);
         assert!(ledger.contains_or_unknown(rider, || false));
+        assert_eq!(ledger.dormant_locations(id), Some(vec![first, second]));
+        assert_eq!(ledger.dormant_locations(rider), Some(vec![first]));
         ledger.replace_chunk(first, &[]);
         assert!(!ledger.contains_or_unknown(rider, || false));
         assert!(ledger.contains_or_unknown(id, || false));
+        assert_eq!(ledger.dormant_locations(id), Some(vec![second]));
         ledger.replace_chunk(second, &[]);
         assert!(!ledger.contains_or_unknown(id, || false));
+        assert_eq!(ledger.dormant_locations(id), Some(vec![]));
     }
 
     #[test]
@@ -241,9 +276,11 @@ mod tests {
         unload.reserve(id);
         unload.reserve(id);
         assert!(ledger.contains_or_unknown(id, || false));
+        assert_eq!(ledger.dormant_locations(id), None);
         ledger.replace_chunk(pos, &[record(id)]);
         drop(unload);
         assert!(ledger.contains_or_unknown(id, || false));
+        assert_eq!(ledger.dormant_locations(id), Some(vec![pos]));
         ledger.replace_chunk(pos, &[]);
         assert!(ledger.contains_or_unknown(id, || true));
         assert!(!ledger.contains_or_unknown(id, || false));
@@ -253,6 +290,7 @@ mod tests {
     fn incomplete_index_fails_closed() {
         let ledger = EntityUuidLedger(Mutex::new(Ledger::default()));
         assert!(ledger.contains_or_unknown(Uuid::new_v4(), || false));
+        assert_eq!(ledger.dormant_locations(Uuid::new_v4()), None);
     }
 
     #[test]

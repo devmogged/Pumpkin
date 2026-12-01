@@ -837,6 +837,21 @@ impl Level {
         self.entity_uuids.unload()
     }
 
+    /// Locate dormant UUID records without loading or activating their chunks.
+    /// None means the index cannot establish a reliable answer.
+    pub fn dormant_entity_locations(&self, id: uuid::Uuid) -> Option<Vec<Vector2<i32>>> {
+        self.entity_uuids.dormant_locations(id)
+    }
+
+    /// Take the live snapshot under the unload reservation lock.
+    pub fn entity_uuid_locations<T>(
+        &self,
+        id: uuid::Uuid,
+        live: impl FnOnce() -> T,
+    ) -> Option<(T, Vec<Vector2<i32>>)> {
+        self.entity_uuids.locations(id, live)
+    }
+
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
     }

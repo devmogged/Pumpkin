@@ -5552,6 +5552,30 @@ impl World {
         })
     }
 
+    /// A consistent live/dormant location snapshot, or None during an
+    /// unindexed or in-flight unload. Multiple matches remain distinguishable.
+    pub fn entity_uuid_locations(
+        &self,
+        id: Uuid,
+    ) -> Option<(Vec<Vector2<i32>>, Vec<Vector2<i32>>)> {
+        self.level.entity_uuid_locations(id, || {
+            let mut live = Vec::new();
+            for entity in self.entities.load().iter() {
+                let base = entity.get_entity();
+                if base.entity_uuid == id && !base.removed.load(Ordering::Acquire) {
+                    live.push(base.chunk_pos.load());
+                }
+            }
+            for player in self.players.load().iter() {
+                let base = player.get_entity();
+                if base.entity_uuid == id && !base.removed.load(Ordering::Acquire) {
+                    live.push(base.chunk_pos.load());
+                }
+            }
+            live
+        })
+    }
+
     /// Gets a list of players whose location equals the given position in the world.
     ///
     /// It iterates through the players in the world and checks their location. If the player's location matches the
