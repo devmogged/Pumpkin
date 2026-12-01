@@ -30,6 +30,14 @@ pub struct OwnedRecipeResult {
 
 #[derive(Clone, Debug)]
 pub enum OwnedCraftingRecipe {
+    Dye {
+        recipe_id: Option<String>,
+        category: RecipeCategoryTypes,
+        group: Option<String>,
+        target: OwnedRecipeIngredient,
+        dye: OwnedRecipeIngredient,
+        result: OwnedRecipeResult,
+    },
     Shaped {
         recipe_id: Option<String>,
         category: RecipeCategoryTypes,
@@ -126,7 +134,8 @@ impl DynamicRecipe {
         match self {
             Self::Crafting(
                 OwnedCraftingRecipe::Shaped { recipe_id, .. }
-                | OwnedCraftingRecipe::Shapeless { recipe_id, .. },
+                | OwnedCraftingRecipe::Shapeless { recipe_id, .. }
+                | OwnedCraftingRecipe::Dye { recipe_id, .. },
             ) => recipe_id.as_deref(),
             Self::Cooking(
                 OwnedCookingRecipeType::Blasting(r)

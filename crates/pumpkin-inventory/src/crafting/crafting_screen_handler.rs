@@ -113,6 +113,10 @@ fn finish_dynamic(
         | OwnedCraftingRecipe::Shapeless {
             recipe_id: Some(id),
             ..
+        }
+        | OwnedCraftingRecipe::Dye {
+            recipe_id: Some(id),
+            ..
         },
     ) = (CRAFTING_FINISHER.get(), recipe)
     else {
@@ -1083,6 +1087,48 @@ fn recipe_matches(
                 &[],
             ))
         }
+        GenericRecipe::Dynamic(OwnedCraftingRecipe::Dye {
+            target,
+            dye,
+            result,
+            ..
+        }) => {
+            if count < 2 {
+                return None;
+            }
+            let mut target_stack = None;
+            let mut dyes = Vec::new();
+            for i in 0..inventory.size() {
+                let slot = inventory.get_stack(i);
+                if slot.is_empty() {
+                    continue;
+                }
+                if target.match_item(slot.item) {
+                    if target_stack.replace(slot).is_some() {
+                        return None;
+                    }
+                } else if dye.match_item(slot.item)
+                    && let Some(component) = slot.get_data_component::<DyeImpl>()
+                {
+                    dyes.push(component.color);
+                } else {
+                    return None;
+                }
+            }
+            let input = target_stack?;
+            if dyes.is_empty() || result.count == 0 {
+                return None;
+            }
+            let key = result
+                .item_id
+                .strip_prefix("minecraft:")
+                .unwrap_or(&result.item_id);
+            let item = Item::from_registry_key(key)?;
+            let color = apply_dyes_rgb(input.get_data_component::<DyedColorImpl>(), &dyes);
+            let mut output = input.transmute_copy(item, result.count);
+            output.set_data_component(color);
+            Some(RecipeResult::from_stack(output, None))
+        }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
             ingredients,
             result,
@@ -1194,7 +1240,8 @@ pub fn crafting_recipe_identity(definition: GenericRecipe<'_>) -> Option<String>
         GenericRecipe::Vanilla(recipe) => generated_crafting_identity(recipe),
         GenericRecipe::Dynamic(
             OwnedCraftingRecipe::Shaped { recipe_id, .. }
-            | OwnedCraftingRecipe::Shapeless { recipe_id, .. },
+            | OwnedCraftingRecipe::Shapeless { recipe_id, .. }
+            | OwnedCraftingRecipe::Dye { recipe_id, .. },
         ) => recipe_id.clone(),
     }
 }
@@ -1919,6 +1966,62 @@ mod tests {
             ItemStack::new(1, &Item::BREEZE_ROD),
         );
         match_crafting_recipe(&inventory, None).map(|result| result.item_id)
+    }
+
+    #[test]
+    fn dynamic_dye_preserves_target_patch_and_blends_each_dye_slot() {
+        use pumpkin_data::recipes::RecipeCategoryTypes;
+        use pumpkin_protocol::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
+
+        let recipe = OwnedCraftingRecipe::Dye {
+            recipe_id: Some("test:dyed_helmet".into()),
+            category: RecipeCategoryTypes::Misc,
+            group: None,
+            target: OwnedRecipeIngredient::Simple("minecraft:iron_helmet".into()),
+            dye: OwnedRecipeIngredient::OneOf(vec![
+                "minecraft:red_dye".into(),
+                "minecraft:blue_dye".into(),
+            ]),
+            result: OwnedRecipeResult {
+                item_id: "minecraft:iron_helmet".into(),
+                count: 1,
+            },
+        };
+        let inventory = CraftingInventory::new(2, 2);
+        let mut helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        helmet.set_data_component(DamageImpl { damage: 7 });
+        helmet.set_data_component(DyedColorImpl { rgb: 0x2468ac });
+        let expected = apply_dyes_rgb(
+            helmet.get_data_component::<DyedColorImpl>(),
+            &[DyeColor::Red, DyeColor::Blue],
+        );
+        inventory.set_stack(0, helmet.clone());
+        inventory.set_stack(1, ItemStack::new(4, &Item::RED_DYE));
+        inventory.set_stack(2, ItemStack::new(1, &Item::BLUE_DYE));
+        let matched = recipe_matches(GenericRecipe::Dynamic(&recipe), 2, 2, 0, 0, 3, &inventory)
+            .unwrap()
+            .to_item_stack();
+        assert_eq!(matched.item_count, 1);
+        assert_eq!(
+            matched.get_data_component::<DamageImpl>().unwrap().damage,
+            7
+        );
+        assert_eq!(
+            matched.get_data_component::<DyedColorImpl>().unwrap().rgb,
+            expected.rgb
+        );
+        assert_eq!(
+            crafting_recipe_identity(GenericRecipe::Dynamic(&recipe)).as_deref(),
+            Some("test:dyed_helmet")
+        );
+        inventory.set_stack(3, helmet);
+        assert!(
+            recipe_matches(GenericRecipe::Dynamic(&recipe), 2, 2, 0, 0, 4, &inventory).is_none()
+        );
+        inventory.set_stack(3, ItemStack::new(1, &Item::STONE));
+        assert!(
+            recipe_matches(GenericRecipe::Dynamic(&recipe), 2, 2, 0, 0, 4, &inventory).is_none()
+        );
     }
 
     #[test]
