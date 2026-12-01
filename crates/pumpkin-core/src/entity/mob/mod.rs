@@ -183,6 +183,14 @@ const EXPERIENCE_EQUIPMENT_SLOTS: [EquipmentSlot; 7] = [
     EquipmentSlot::BODY,
 ];
 
+type TargetChangeHook = fn(&MobEntity, Option<i32>, Option<i32>);
+static TARGET_CHANGE_HOOK: std::sync::OnceLock<TargetChangeHook> = std::sync::OnceLock::new();
+
+/// Install a process-wide observer of committed target changes.
+pub fn install_target_change_hook(hook: TargetChangeHook) -> bool {
+    TARGET_CHANGE_HOOK.set(hook).is_ok()
+}
+
 impl MobEntity {
     /// Vanilla `Mob.getNavigation`/`getMoveControl`: a rider steering a mob drives that mob.
     /// Only the mob's own AI step ticks its own navigator and move control directly.
@@ -900,7 +908,16 @@ impl MobEntity {
             .target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = t
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map(|entity| entity.get_entity().entity_id);
+        let next = target.as_ref().map(|entity| entity.get_entity().entity_id);
         *t = target.as_ref().map(Arc::downgrade);
+        drop(t);
+        if previous != next && let Some(hook) = TARGET_CHANGE_HOOK.get() {
+            hook(self, previous, next);
+        }
     }
 
     /// The target, checked again on every read so a player who turns creative is dropped.
