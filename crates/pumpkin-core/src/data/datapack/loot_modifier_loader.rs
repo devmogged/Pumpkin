@@ -241,4 +241,48 @@ mod tests {
         assert!(silk.iter().any(|stack| stack.item == &Item::STICK));
         assert!(silk.iter().any(|stack| stack.item == &Item::GLASS));
     }
+
+    #[test]
+    fn additive_table_uses_explosion_radius_after_count_limit() {
+        let mut registry = LootRegistry::default();
+        let table = parse_loot_table(
+            r#"{
+            "type":"minecraft:block",
+            "pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick"}],
+                "functions":[{"function":"minecraft:set_count","count":32},
+                {"function":"minecraft:limit_count","limit":{"max":4}},
+                {"function":"minecraft:explosion_decay"}]}]
+        }"#,
+        )
+        .unwrap();
+        registry.tables.insert("test:bonus".into(), Arc::new(table));
+        registry
+            .additions
+            .insert("minecraft:blocks/glass".into(), vec!["test:bonus".into()]);
+        let handle = registry.get("minecraft:blocks/glass").unwrap();
+        let count = |seed, params: &LootContextParameters<'_>| {
+            handle
+                .generate_loot_with_context(seed, params)
+                .iter()
+                .filter(|stack| stack.item == &Item::STICK)
+                .map(|stack| stack.item_count)
+                .sum::<i32>()
+        };
+        let normal = LootContextParameters::default();
+        let explosion = LootContextParameters {
+            explosion_radius: Some(4.0),
+            ..Default::default()
+        };
+        let mut reduced = false;
+        for seed in 0..64 {
+            assert_eq!(count(seed, &normal), 4);
+            let survived = count(seed, &explosion);
+            assert!((0..=4).contains(&survived));
+            reduced |= survived < 4;
+        }
+        assert!(
+            reduced,
+            "additive table must not lose the explosion context"
+        );
+    }
 }
