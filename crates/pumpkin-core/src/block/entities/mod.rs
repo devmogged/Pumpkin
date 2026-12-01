@@ -54,6 +54,7 @@ pub mod dispenser;
 pub mod enchanting_table;
 pub mod end_gateway;
 pub mod hanging_sign;
+pub mod portable;
 pub mod potent_sulfur;
 pub mod sculk_catalyst;
 pub mod sculk_sensor;
