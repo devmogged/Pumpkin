@@ -1038,9 +1038,6 @@ mod test {
         struct Source(bool);
         impl CommandSource for Source {
             fn send_message(&self, _: TextComponent) {}
-            fn has_permission(&self, permission: &str) -> bool {
-                permission != "test:change" || self.0
-            }
         }
 
         let mut dispatcher = CommandDispatcher::<Source>::new();
@@ -1052,7 +1049,7 @@ mod test {
                 .then(LiteralArgumentBuilder::new("info").executes(info))
                 .then(
                     LiteralArgumentBuilder::new("change")
-                        .requires("test:change")
+                        .requires(|source: &Source| source.0)
                         .then(
                             RequiredArgumentBuilder::new("value", FloatArgumentType::new(0.0, 1.0))
                                 .executes(change),
