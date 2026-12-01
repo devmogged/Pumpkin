@@ -3272,7 +3272,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.post_tick();
         if mob_entity.carrier_behavior_disabled(carrier_behavior::TICK)
             && mob_entity.living_entity.entity.is_alive()
-            && !mob_entity.living_entity.entity.is_removed()
+            && !mob_entity.living_entity.is_dead_or_dying()
             && let Some(callback) = EMBEDDED_MOB_TICK.get()
         {
             callback(caller);

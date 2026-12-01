@@ -172,7 +172,10 @@ impl ArmadilloEntity {
 
     #[must_use]
     pub fn is_scared(&self) -> bool {
-        self.get_state() != ArmadilloState::Idle
+        !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+            && self.get_state() != ArmadilloState::Idle
     }
 
     #[must_use]
@@ -431,10 +434,16 @@ impl Mob for ArmadilloEntity {
         damage: f32,
     ) -> (f32, f32) {
         self.mob_entity.reset_love_ticks();
-        let damage_result = self.mob_entity
-            .living_entity
-            .actually_hurt(caller, damage_type, source, cause, damage);
-        if self.mob_entity.is_no_ai() || self.mob_entity.living_entity.is_dead_or_dying() {
+        let damage_result =
+            self.mob_entity
+                .living_entity
+                .actually_hurt(caller, damage_type, source, cause, damage);
+        if self.mob_entity.is_no_ai()
+            || self.mob_entity.living_entity.is_dead_or_dying()
+            || self
+                .mob_entity
+                .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+        {
             return damage_result;
         }
         if cause
@@ -561,6 +570,26 @@ mod tests {
             Vector3::new(x, y, 0.5),
             &EntityType::ZOMBIE,
         ))
+    }
+
+    #[tokio::test]
+    async fn curl_override_prevents_native_shell_state() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let managed = armadillo(&world);
+        let vanilla = armadillo(&world);
+        managed
+            .mob_entity
+            .set_carrier_overrides(crate::entity::mob::carrier_behavior::CURL);
+        managed.roll_up();
+        managed.switch_to_state(ArmadilloState::Scared);
+        vanilla.roll_up();
+        let managed_state = managed.get_state();
+        let vanilla_state = vanilla.get_state();
+        world.level.shutdown().await;
+        assert_eq!(managed_state, ArmadilloState::Idle);
+        assert_eq!(vanilla_state, ArmadilloState::Rolling);
+        Ok(())
     }
 
     #[tokio::test]
