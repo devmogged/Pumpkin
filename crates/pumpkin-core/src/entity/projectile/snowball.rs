@@ -110,6 +110,7 @@ mod tests {
             entity: target.clone(),
             hit_pos: target.get_entity().pos.load(),
             normal: Vector3::new(-1.0, 0.0, 0.0),
+            multiplier: 1.0,
         });
         assert_eq!(
             target.entity.living_entity.get_last_damage_source(),

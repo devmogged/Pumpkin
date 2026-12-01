@@ -228,7 +228,7 @@ pub async fn capture_structure(
     if include_entities {
         for &chunk in &tickets.chunks {
             let entities = world.level.get_entity_chunk(chunk).await;
-            world.activate_entity_chunk(&entities);
+            world.activate_entity_chunk(&entities).await;
         }
     }
 

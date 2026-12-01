@@ -90,9 +90,15 @@ impl Ledger {
             let Some(raw) = file.read_chunk(index)? else {
                 continue;
             };
+            let coordinate = |region: i32, offset: usize| {
+                region
+                    .checked_mul(REGION_SIZE as i32)
+                    .and_then(|base| base.checked_add(offset as i32))
+                    .ok_or(ChunkReadingError::RegionIsInvalid)
+            };
             let pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
+                coordinate(region.x, index % REGION_SIZE)?,
+                coordinate(region.y, index / REGION_SIZE)?,
             );
             let chunk = ChunkEntityData::from_bytes(&R::decode_chunk(raw)?, pos)?;
             let records = chunk

@@ -153,6 +153,10 @@ pub trait InventoryPlayer: Send + Sync {
     /// - `retain_ownership` - If true, the player keeps ownership (for pickup delay)
     fn drop_item(&self, item: ItemStack, retain_ownership: bool);
 
+    /// The persistent menu already owns publication; record any local drop
+    /// statistics without spawning another entity.
+    fn record_durable_menu_drop(&self, _item: &ItemStack) {}
+
     /// Gets the player's inventory.
     fn get_inventory(&self) -> Arc<PlayerInventory>;
 
