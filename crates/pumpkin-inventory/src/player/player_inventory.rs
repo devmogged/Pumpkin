@@ -37,7 +37,8 @@ pub struct PlayerInventory {
     /// Used to identify which slots correspond to armor and off-hand equipment.
     pub equipment_slots: Arc<FxHashMap<usize, EquipmentSlot>>,
     /// The currently selected hotbar slot index (0-8).
-    pub selected_slot: AtomicU8,
+    selected_slot: AtomicU8,
+    selection_gate: Mutex<()>,
     /// The entity equipment storage for armor and off-hand items.
     ///
     /// This is separate from the main inventory and is rendered on the player model.
@@ -66,6 +67,7 @@ impl PlayerInventory {
             main_inventory: RwLock::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
             equipment_slots,
             selected_slot: AtomicU8::new(0),
+            selection_gate: Mutex::new(()),
             entity_equipment,
         }
     }
@@ -640,8 +642,21 @@ impl PlayerInventory {
     /// Panics if the slot index is not a valid hotbar index.
     pub fn set_selected_slot(&self, slot: u8) {
         if Self::is_valid_hotbar_index(slot as usize) {
+            let _gate = self
+                .selection_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.selected_slot.store(slot, Ordering::Relaxed);
         }
+    }
+
+    /// Prevent selection changes while an external transaction compares and
+    /// publishes an exact physical inventory image.
+    pub fn try_selection_gate(&self) -> Option<SelectionGuard<'_>> {
+        Some(SelectionGuard {
+            inventory: self,
+            _guard: self.selection_gate.try_lock().ok()?,
+        })
     }
 
     /// Gets the currently selected hotbar slot index.
@@ -657,6 +672,19 @@ impl PlayerInventory {
         self.equipment_slots
             .iter()
             .find_map(|(index, equipment)| (equipment == slot).then_some(*index))
+    }
+}
+
+pub struct SelectionGuard<'a> {
+    inventory: &'a PlayerInventory,
+    _guard: std::sync::MutexGuard<'a, ()>,
+}
+
+impl SelectionGuard<'_> {
+    pub fn publish(&self, slot: u8) {
+        if slot < 9 {
+            self.inventory.selected_slot.store(slot, Ordering::Relaxed);
+        }
     }
 }
 

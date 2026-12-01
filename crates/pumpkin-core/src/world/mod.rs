@@ -5660,19 +5660,37 @@ impl World {
         pos: Vector2<i32>,
         id: Uuid,
     ) -> Option<NbtCompound> {
-        let chunk = self.level.get_entity_chunk_sync(&pos)?;
+        self.checkpointed_root_record(_gate, pos, id).ok().flatten()
+    }
+
+    /// Distinguish an absent record from an unavailable or ambiguous chunk.
+    pub fn checkpointed_root_record(
+        &self,
+        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+    ) -> Result<Option<NbtCompound>, String> {
+        let chunk = self
+            .level
+            .get_entity_chunk_sync(&pos)
+            .ok_or_else(|| "missing checkpoint chunk".to_owned())?;
         if !chunk.live.load(Ordering::Acquire) {
-            return None;
+            return Err("inactive checkpoint chunk".into());
         }
-        let data = chunk.data.lock().ok()?;
+        let data = chunk
+            .data
+            .lock()
+            .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
         let mut records = data
             .iter()
             .filter(|record| record.get_uuid("UUID") == Some(id));
-        let record = records.next()?;
-        if records.next().is_some() || entity_record_chunk(record) != Some(pos) {
-            return None;
+        let record = records.next();
+        if records.next().is_some()
+            || record.is_some_and(|record| entity_record_chunk(record) != Some(pos))
+        {
+            return Err("ambiguous checkpoint record".into());
         }
-        Some(record.clone())
+        Ok(record.cloned())
     }
 
     /// Persist an exact replacement of a checkpointed live root record.
@@ -5687,11 +5705,26 @@ impl World {
         before: &NbtCompound,
         after: &NbtCompound,
     ) -> Result<(), String> {
+        self.replace_checkpointed_root_record(gate, pos, id, before, Some(after))
+            .await
+    }
+
+    /// Replace or delete a root record while its live mutation fence is held.
+    pub async fn replace_checkpointed_root_record(
+        &self,
+        gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+        before: &NbtCompound,
+        after: Option<&NbtCompound>,
+    ) -> Result<(), String> {
         if self.checkpointed_entity_record(gate, pos, id).as_ref() != Some(before)
-            || after.get_uuid("UUID") != Some(id)
-            || entity_record_chunk(after) != Some(pos)
-            || before.get_string("id") != after.get_string("id")
-            || [before, after].iter().any(|record| {
+            || after.is_some_and(|after| {
+                after.get_uuid("UUID") != Some(id)
+                    || entity_record_chunk(after) != Some(pos)
+                    || before.get_string("id") != after.get_string("id")
+            })
+            || std::iter::once(before).chain(after).any(|record| {
                 record
                     .get_list("Passengers")
                     .is_some_and(|list| !list.is_empty())
@@ -5708,7 +5741,7 @@ impl World {
                 .data
                 .lock()
                 .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
-            replace_root_record(&mut data, id, Some(before), Some(after))?;
+            replace_root_record(&mut data, id, Some(before), after)?;
             chunk.mark_dirty(true);
         }
         self.level

@@ -2129,6 +2129,17 @@ impl Player {
         }
     }
 
+    /// Notify the client of a hotbar selection already published by a transfer.
+    pub fn sync_transfer_selection(&self) {
+        self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
+            self.inventory.get_selected_slot() as i8,
+        ));
+        self.living_entity.send_equipment_changes(&[(
+            EquipmentSlot::MAIN_HAND,
+            self.inventory.get_stack_in_hand(Hand::Right),
+        )]);
+    }
+
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
         self.damage_item_stack_internal(stack, amount, true)

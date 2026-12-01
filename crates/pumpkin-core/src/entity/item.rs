@@ -513,6 +513,40 @@ impl ItemEntity {
             .send_to_tracking_players_bedrock(&self.entity, &packet);
     }
 
+    /// Publish pickup feedback after a fenced durable source debit. The item
+    /// stack has already been replaced; this does not insert anything.
+    pub fn finish_transfer_pickup(&self, player: &Player, before: &ItemStack, remaining: u8) {
+        let removed = before.item_count.saturating_sub(remaining);
+        if removed == 0 {
+            return;
+        }
+        if let Some(thrower) = self
+            .thrower
+            .load()
+            .and_then(|uuid| self.entity.world.load().get_entity_by_uuid(uuid))
+        {
+            player.trigger_advancement(AdvancementTrigger::ThrownItemPickedUpByPlayer {
+                thrower_type: format!(
+                    "minecraft:{}",
+                    thrower.get_entity().entity_type.resource_name
+                ),
+            });
+        }
+        player.increment_stat(
+            StatisticCategory::PickedUp,
+            before.item.id as i32,
+            i32::from(removed),
+        );
+        player
+            .living_entity
+            .send_pickup_animation(&self.entity, removed.into());
+        if remaining == 0 {
+            self.entity.remove();
+        } else {
+            self.on_count_changed();
+        }
+    }
+
     fn decrement_pickup_delay(&self) {
         // Vanilla: decrement when `pickupDelay > 0 && pickupDelay != INFINITE_PICKUP_DELAY`.
         // Atomic, a merge raising the delay concurrently must not be overwritten.
