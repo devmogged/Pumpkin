@@ -36,17 +36,7 @@ impl World {
     ) -> Option<LoadedVolume> {
         let footprint = Footprint::new(&bounds, yaw_degrees)?;
         let envelope = footprint.envelope(&bounds);
-        let (min, max) = scan_bounds(&envelope)?;
-        if bounds.min.y < f64::from(self.get_bottom_y())
-            || bounds.max.y > f64::from(self.get_top_y()) + 1.0
-        {
-            return None;
-        }
-        if !self.has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z) {
-            return None;
-        }
-        let min = BlockPos::new(min.0.x, min.0.y.max(self.get_bottom_y()), min.0.z);
-        let max = BlockPos::new(max.0.x, max.0.y.min(self.get_top_y()), max.0.z);
+        let (min, max) = self.loaded_scan_bounds(&envelope)?;
         let mut result = LoadedVolume::default();
         for pos in BlockPos::iterate(min, max) {
             let id = self.get_block_state_id_if_loaded(&pos)?;
@@ -87,6 +77,76 @@ impl World {
             }
         }
         Some(result)
+    }
+
+    /// Return matching loaded block cells with positive-volume overlap.
+    /// This is cell geometry, so plants without collision shapes are included.
+    pub fn loaded_rotated_cells(
+        &self,
+        bounds: BoundingBox,
+        yaw_degrees: f64,
+        matches: impl Fn(BlockStateId) -> bool,
+    ) -> Option<Vec<(BlockPos, BlockStateId)>> {
+        let footprint = Footprint::new(&bounds, yaw_degrees)?;
+        let envelope = footprint.envelope(&bounds);
+        let (min, max) = self.loaded_scan_bounds(&envelope)?;
+        let mut result = Vec::new();
+        for pos in BlockPos::iterate(min, max) {
+            let id = self.get_block_state_id_if_loaded(&pos)?;
+            if !matches(id) {
+                continue;
+            }
+            let origin = Vector3::new(f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z));
+            let cell = BoundingBox {
+                min: origin,
+                max: origin.add_raw(1.0, 1.0, 1.0),
+            };
+            if footprint.overlap(&bounds, &cell) > 0.0 {
+                result.push((pos, id));
+            }
+        }
+        Some(result)
+    }
+
+    /// Return loaded entities whose native physical boxes overlap this cuboid.
+    /// Multipart or mod-owned geometry must be tested separately by its owner.
+    pub fn loaded_rotated_entities(
+        &self,
+        bounds: BoundingBox,
+        yaw_degrees: f64,
+        except: i32,
+    ) -> Option<Vec<i32>> {
+        let footprint = Footprint::new(&bounds, yaw_degrees)?;
+        let envelope = footprint.envelope(&bounds);
+        self.loaded_scan_bounds(&envelope)?;
+        let mut result = Vec::new();
+        for entity in self.get_all_at_box(&envelope) {
+            let body = entity.get_entity();
+            if body.entity_id != except
+                && !entity.is_spectator()
+                && body.is_alive()
+                && footprint.overlap(&bounds, &body.bounding_box.load()) > 0.0
+            {
+                result.push(body.entity_id);
+            }
+        }
+        result.sort_unstable();
+        result.dedup();
+        Some(result)
+    }
+
+    fn loaded_scan_bounds(&self, bounds: &BoundingBox) -> Option<(BlockPos, BlockPos)> {
+        let (min, max) = scan_bounds(bounds)?;
+        if bounds.min.y < f64::from(self.get_bottom_y())
+            || bounds.max.y > f64::from(self.get_top_y()) + 1.0
+            || !self.has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z)
+        {
+            return None;
+        }
+        Some((
+            BlockPos::new(min.0.x, min.0.y.max(self.get_bottom_y()), min.0.z),
+            BlockPos::new(max.0.x, max.0.y.min(self.get_top_y()), max.0.z),
+        ))
     }
 }
 
@@ -132,7 +192,11 @@ impl Footprint {
         if height == 0.0 {
             return 0.0;
         }
-        let mut polygon = self.0.to_vec();
+        // Convex rectangle clipping adds at most one vertex per plane.
+        // Keep the scratch buffers on the stack for per-cell queries.
+        let mut polygon = [[0.0; 2]; 8];
+        polygon[..4].copy_from_slice(&self.0);
+        let mut len = 4;
         for (axis, limit, lower) in [
             (0, other.min.x, true),
             (0, other.max.x, false),
@@ -146,34 +210,39 @@ impl Footprint {
                     p[axis] <= limit
                 }
             };
-            let Some(mut prev) = polygon.last().copied() else {
+            let Some(mut prev) = polygon[..len].last().copied() else {
                 return 0.0;
             };
-            let mut clipped = Vec::with_capacity(polygon.len() + 1);
-            for point in polygon {
-                if inside(prev) != inside(point) {
+            let mut clipped = [[0.0; 2]; 8];
+            let mut count = 0;
+            for &point in &polygon[..len] {
+                // An endpoint on the plane is already emitted as a vertex.
+                if inside(prev) != inside(point) && prev[axis] != limit && point[axis] != limit {
                     let t = (limit - prev[axis]) / (point[axis] - prev[axis]);
                     let mut crossing = [
                         prev[0] + t * (point[0] - prev[0]),
                         prev[1] + t * (point[1] - prev[1]),
                     ];
                     crossing[axis] = limit;
-                    clipped.push(crossing);
+                    clipped[count] = crossing;
+                    count += 1;
                 }
                 if inside(point) {
-                    clipped.push(point);
+                    clipped[count] = point;
+                    count += 1;
                 }
                 prev = point;
             }
             polygon = clipped;
+            len = count;
         }
-        if polygon.len() < 3 {
+        if len < 3 {
             return 0.0;
         }
         // Translate to a local origin before the shoelace sum: world
         // coordinates near the border otherwise lose small intersections.
         let [ox, oz] = polygon[0];
-        let area: f64 = polygon
+        let area: f64 = polygon[..len]
             .windows(2)
             .map(|pair| {
                 (pair[0][0] - ox) * (pair[1][1] - oz) - (pair[0][1] - oz) * (pair[1][0] - ox)
