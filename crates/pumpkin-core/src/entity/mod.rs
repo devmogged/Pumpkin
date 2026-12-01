@@ -1708,7 +1708,12 @@ impl StableSeats {
 
 #[cfg(test)]
 mod stable_seat_tests {
-    use super::StableSeats;
+    use super::{Entity, EntityBase, StableSeats};
+    use crate::entity::{ai::test_support::world, interaction::InteractionEntity, r#type};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::vector3::Vector3;
+    use std::sync::Arc;
 
     #[test]
     fn explicit_seats_survive_departures_and_vacancies_are_reused() {
@@ -1730,6 +1735,43 @@ mod stable_seat_tests {
         assert!(seats.switch(13, 22));
         assert_eq!(seats.riders.get(&12), Some(&1));
         assert_eq!(seats.riders.get(&13), Some(&22));
+    }
+
+    #[tokio::test]
+    async fn saved_passenger_retains_its_seat_after_entity_ids_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pos = Vector3::new(0.0, 64.0, 0.0);
+        let carrier: Arc<dyn EntityBase> =
+            InteractionEntity::new(Entity::new(world.clone(), pos, &EntityType::INTERACTION));
+        let rider = r#type::from_type(&EntityType::COW, pos, &world, uuid::Uuid::new_v4());
+        let old_id = rider.get_entity().entity_id;
+        assert!(carrier.get_entity().configure_stable_seats(24));
+        carrier
+            .get_entity()
+            .add_passenger_silently(carrier.clone(), rider);
+        assert!(
+            carrier
+                .get_entity()
+                .switch_passenger_seat(carrier.as_ref(), old_id, 23)
+        );
+        let mut tag = NbtCompound::new();
+        carrier.write_nbt(&mut tag);
+        let restored =
+            r#type::load_entity_from_nbt(&tag, pos, &world).ok_or("carrier failed to load")?;
+        assert!(restored.get_entity().configure_stable_seats(24));
+        let id = restored
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
+            .get_entity()
+            .entity_id;
+        assert_ne!(id, old_id);
+        assert_eq!(restored.get_entity().passenger_seat(id), Some(23));
+        world.level.shutdown().await;
+        Ok(())
     }
 }
 
@@ -5978,6 +6020,11 @@ impl Entity {
         let mut next = seats.clone().unwrap_or_default();
         next.riders
             .retain(|id, _| passengers.iter().any(|p| p.get_entity().entity_id == *id));
+        // Restored passenger NBT precedes the mod's Loaded callback. A changed
+        // layout may no longer have a previously saved seat.
+        if next.count == 0 {
+            next.riders.retain(|_, index| *index < count);
+        }
         if passengers.len() > count || next.riders.values().any(|&i| i >= count) {
             return false;
         }
@@ -6002,6 +6049,18 @@ impl Entity {
             .riders
             .get(&passenger)
             .copied()
+    }
+
+    /// Restore a saved non-player passenger's index before the layout is configured.
+    pub(crate) fn restore_passenger_seat(&self, passenger: i32, index: usize) {
+        let mut seats = self
+            .stable_seats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seats = seats.get_or_insert_with(StableSeats::default);
+        if seats.count == 0 && !seats.riders.values().any(|&assigned| assigned == index) {
+            seats.riders.insert(passenger, index);
+        }
     }
 
     /// Change a mounted rider's seat without changing the passenger list.
@@ -6076,8 +6135,8 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match seats.as_mut() {
-            Some(seats) => seats.reserve(passenger, requested),
-            None => requested.is_none(),
+            Some(seats) if seats.count != 0 => seats.reserve(passenger, requested),
+            _ => requested.is_none(),
         }
     }
 
@@ -6086,6 +6145,7 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
+            .filter(|seats| seats.count != 0)
             .map_or(requested.is_none(), |seats| {
                 seats.available(requested).is_some()
             })
@@ -6467,6 +6527,12 @@ impl Entity {
             .map(|passenger| {
                 let mut tag = NbtCompound::new();
                 passenger.write_nbt(&mut tag);
+                if let Some(index) = self
+                    .passenger_seat(passenger.get_entity().entity_id)
+                    .and_then(|index| i32::try_from(index).ok())
+                {
+                    tag.put_int("moddedmc_seat", index);
+                }
                 NbtTag::Compound(tag)
             })
             .collect();

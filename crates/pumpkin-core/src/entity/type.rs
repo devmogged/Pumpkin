@@ -399,12 +399,21 @@ pub fn load_entity(
 ) -> Arc<dyn EntityBase> {
     let entity = create_entity(entity_type, position, nbt, world);
     for passenger in nbt.get_list("Passengers").unwrap_or_default() {
-        if let Some(passenger) = passenger.extract_compound().and_then(|passenger| {
-            load_entity_from_nbt(passenger, entity.get_entity().pos.load(), world)
-        }) {
+        if let Some(tag) = passenger.extract_compound()
+            && let Some(passenger) =
+                load_entity_from_nbt(tag, entity.get_entity().pos.load(), world)
+        {
+            let id = passenger.get_entity().entity_id;
             entity
                 .get_entity()
                 .add_passenger_silently(entity.clone(), passenger);
+            if let Some(index) = tag
+                .get_int("moddedmc_seat")
+                .and_then(|index| usize::try_from(index).ok())
+                .filter(|&index| index < 512)
+            {
+                entity.get_entity().restore_passenger_seat(id, index);
+            }
         }
     }
     entity
