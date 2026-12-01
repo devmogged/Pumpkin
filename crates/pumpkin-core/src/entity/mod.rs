@@ -602,6 +602,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         1
     }
 
+    /// Configured vehicles retain their passenger limit even for forced mounts.
+    fn forced_passenger_limit(&self) -> Option<usize> {
+        None
+    }
+
     /// Called after a passenger has been added to this entity.
     fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
 
@@ -5996,7 +6001,15 @@ impl Entity {
         passenger: Arc<dyn EntityBase>,
         force: bool,
     ) -> bool {
-        if !force && !vehicle.can_add_passenger(passenger.as_ref()) {
+        if (!force && !vehicle.can_add_passenger(passenger.as_ref()))
+            || vehicle.forced_passenger_limit().is_some_and(|limit| {
+                self.passengers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len()
+                    >= limit
+            })
+        {
             return false;
         }
         let mut mount_event =
@@ -6044,11 +6057,13 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if !force
-            && (passengers.len() >= vehicle.max_passengers()
-                || passengers
-                    .iter()
-                    .any(|p| p.get_entity().entity_id == passenger_id))
+        if (!force && passengers.len() >= vehicle.max_passengers())
+            || vehicle
+                .forced_passenger_limit()
+                .is_some_and(|limit| passengers.len() >= limit)
+            || passengers
+                .iter()
+                .any(|p| p.get_entity().entity_id == passenger_id)
         {
             return false;
         }

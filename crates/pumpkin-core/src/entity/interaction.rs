@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex, OnceLock, PoisonError, TryLockError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use uuid::Uuid;
 
@@ -49,6 +49,7 @@ pub struct InteractionEntity {
     behavior: OnceLock<Arc<dyn InteractionBehavior>>,
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
+    passenger_limit: AtomicUsize,
 }
 
 /// Optional server-side behavior for an interaction entity. The vanilla
@@ -78,7 +79,13 @@ impl InteractionEntity {
             behavior: OnceLock::new(),
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
+            passenger_limit: AtomicUsize::new(0),
         })
+    }
+
+    /// Configure the number of riders for a native vehicle. Zero restores vanilla admission.
+    pub fn set_passenger_limit(&self, limit: usize) {
+        self.passenger_limit.store(limit, Ordering::Relaxed);
     }
 
     pub fn attach(&self, behavior: Arc<dyn InteractionBehavior>) {
@@ -197,6 +204,15 @@ impl InteractionEntity {
 }
 
 impl EntityBase for InteractionEntity {
+    fn max_passengers(&self) -> usize {
+        self.passenger_limit.load(Ordering::Relaxed).max(1)
+    }
+
+    fn forced_passenger_limit(&self) -> Option<usize> {
+        let limit = self.passenger_limit.load(Ordering::Relaxed);
+        (limit != 0).then_some(limit)
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_float(
             "width",
