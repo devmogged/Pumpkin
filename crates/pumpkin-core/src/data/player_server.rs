@@ -120,6 +120,34 @@ impl ServerPlayerData {
         ))
     }
 
+    /// Keep the current cursor and save lineage stable during an external
+    /// inventory transaction. Call before acquiring any inventory or entity
+    /// participant locks; the operation must compare the complete inventory
+    /// against the snapshot again under its own inventory locks.
+    pub fn with_transfer_save<T>(
+        &self,
+        player: &Player,
+        operation: impl FnOnce(&MenuSave<'_>) -> Option<T>,
+    ) -> Option<T> {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+            return None;
+        }
+        let _transition = player.menu_cursor_transition.try_lock().ok()?;
+        let screen = player.current_screen_handler.try_lock().ok()?.clone();
+        let screen = screen.try_lock().ok()?;
+        let gate = player.menu_save_lock.try_lock().ok()?;
+        let cursor = screen.get_behaviour().cursor_stack.try_lock().ok()?;
+        let (before_order, nbt) = self.snapshot(player, &cursor);
+        let save = MenuSave::new(
+            before_order,
+            self.storage.reserve_snapshot(),
+            nbt,
+            player.menu_checkpoint.load(),
+            gate,
+        );
+        operation(&save)
+    }
+
     pub fn save_menu_snapshot(
         &self,
         uuid: &uuid::Uuid,
