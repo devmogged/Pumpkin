@@ -1,9 +1,10 @@
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use uuid::Uuid;
 
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
 use crate::entity::ai::target_match::{SearchArea, TargetMatch};
@@ -12,10 +13,34 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::passive::animal::Animal;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{EntityBase, ai::pathfinder::NavigatorGoal, mob::Mob, r#type::from_type};
+use crate::world::World;
 
 use super::{Controls, Goal, GoalReach};
 
 const PARTNER_RANGE: f64 = 8.0;
+
+/// An embedder may give several logical species the same native carrier.
+/// Its factory must create the logical species before the baby joins the world.
+pub struct EmbedderBreeding {
+    pub kind: fn(&dyn EntityBase) -> Option<String>,
+    pub create: fn(&Arc<World>, &str, Vector3<f64>) -> Option<Arc<dyn EntityBase>>,
+}
+
+static EMBEDDER_BREEDING: OnceLock<EmbedderBreeding> = OnceLock::new();
+
+pub fn install_embedder_breeding(hooks: EmbedderBreeding) -> bool {
+    EMBEDDER_BREEDING.set(hooks).is_ok()
+}
+
+fn embedded_kind(entity: &dyn EntityBase) -> Option<String> {
+    EMBEDDER_BREEDING
+        .get()
+        .and_then(|hooks| (hooks.kind)(entity))
+}
+
+fn compatible_kinds(first: Option<&str>, second: Option<&str>) -> bool {
+    first == second
+}
 
 pub struct BreedGoal {
     speed: f64,
@@ -61,11 +86,16 @@ impl BreedGoal {
         let area = SearchArea::from_feet(entity, PARTNER_RANGE, PARTNER_RANGE);
 
         let animal = mob.as_animal();
-        let partners = self
-            .partners
-            .unwrap_or(TargetMatch::Type(entity.entity_type));
+        let kind = embedded_kind(mob);
+        let partners = if kind.is_some() {
+            TargetMatch::Type(entity.entity_type)
+        } else {
+            self.partners
+                .unwrap_or(TargetMatch::Type(entity.entity_type))
+        };
         partners.find_nearest(&world, &area, |candidate| {
-            animal.is_none_or(|animal| animal.can_mate(candidate))
+            compatible_kinds(kind.as_deref(), embedded_kind(candidate).as_deref())
+                && (kind.is_some() || animal.is_none_or(|animal| animal.can_mate(candidate)))
                 && candidate.is_in_love()
                 && candidate.is_breeding_ready()
                 && !candidate.is_panicking()
@@ -86,15 +116,31 @@ impl BreedGoal {
         let parent_pos = entity.pos.load();
 
         let animal = mob.as_animal();
-        let baby = match animal {
-            Some(animal) if !animal.spawns_offspring() => None,
-            Some(animal) => Some(animal.get_breed_offspring(mate)),
-            None => Some(from_type(
-                entity.entity_type,
-                parent_pos,
-                &world,
-                Uuid::new_v4(),
-            )),
+        let kind = embedded_kind(mob);
+        let mate_kind = embedded_kind(mate);
+        if !compatible_kinds(kind.as_deref(), mate_kind.as_deref()) {
+            return;
+        }
+        let baby = if let Some(kind) = kind.as_deref() {
+            // Never substitute a vanilla animal when an embedder's factory fails.
+            let Some(baby) = EMBEDDER_BREEDING
+                .get()
+                .and_then(|hooks| (hooks.create)(&world_full, kind, parent_pos))
+            else {
+                return;
+            };
+            Some(baby)
+        } else {
+            match animal {
+                Some(animal) if !animal.spawns_offspring() => None,
+                Some(animal) => Some(animal.get_breed_offspring(mate)),
+                None => Some(from_type(
+                    entity.entity_type,
+                    parent_pos,
+                    &world,
+                    Uuid::new_v4(),
+                )),
+            }
         };
         // Vanilla `getBreedOffspring` returns null without a baby form: no offspring.
         if baby
@@ -141,10 +187,16 @@ impl BreedGoal {
                 1,
             );
             player.trigger_advancement(AdvancementTrigger::BredAnimal {
-                parent_type: format!("minecraft:{}", entity.entity_type.resource_name),
-                partner_type: format!("minecraft:{}", mate.get_entity().entity_type.resource_name),
+                parent_type: kind
+                    .clone()
+                    .unwrap_or_else(|| format!("minecraft:{}", entity.entity_type.resource_name)),
+                partner_type: mate_kind.unwrap_or_else(|| {
+                    format!("minecraft:{}", mate.get_entity().entity_type.resource_name)
+                }),
                 child_type: baby.as_ref().map(|baby| {
-                    format!("minecraft:{}", baby.get_entity().entity_type.resource_name)
+                    kind.clone().unwrap_or_else(|| {
+                        format!("minecraft:{}", baby.get_entity().entity_type.resource_name)
+                    })
                 }),
             });
         }
@@ -176,6 +228,20 @@ impl BreedGoal {
         {
             ExperienceOrbEntity::spawn(&world_full, parent_pos, experience);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compatible_kinds;
+
+    #[test]
+    fn logical_species_never_cross_with_carrier_or_another_species() {
+        assert!(compatible_kinds(None, None));
+        assert!(compatible_kinds(Some("example:a"), Some("example:a")));
+        assert!(!compatible_kinds(Some("example:a"), None));
+        assert!(!compatible_kinds(None, Some("example:a")));
+        assert!(!compatible_kinds(Some("example:a"), Some("example:b")));
     }
 }
 

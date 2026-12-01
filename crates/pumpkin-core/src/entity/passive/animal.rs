@@ -105,8 +105,13 @@ pub trait Animal: Mob {
     }
 
     fn animal_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
+        self.is_food(item_stack) && self.animal_interact_with_food(player, item_stack)
+    }
+
+    /// The caller already validated the breeding food for this logical animal.
+    fn animal_interact_with_food(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
         let mob_entity = self.get_mob_entity();
-        if self.is_food(item_stack) {
+        if !item_stack.is_empty() {
             let age = mob_entity
                 .living_entity
                 .entity
