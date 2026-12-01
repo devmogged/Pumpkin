@@ -24,7 +24,19 @@ impl World {
         bounds: BoundingBox,
         ignore_collision: impl Fn(BlockStateId) -> bool,
     ) -> Option<LoadedVolume> {
-        let (min, max) = scan_bounds(&bounds)?;
+        self.loaded_rotated_volume(bounds, 0.0, ignore_collision)
+    }
+
+    /// Like loaded_volume, with the box rotated around its vertical center axis.
+    pub fn loaded_rotated_volume(
+        &self,
+        bounds: BoundingBox,
+        yaw_degrees: f64,
+        ignore_collision: impl Fn(BlockStateId) -> bool,
+    ) -> Option<LoadedVolume> {
+        let footprint = Footprint::new(&bounds, yaw_degrees)?;
+        let envelope = footprint.envelope(&bounds);
+        let (min, max) = scan_bounds(&envelope)?;
         if bounds.min.y < f64::from(self.get_bottom_y())
             || bounds.max.y > f64::from(self.get_top_y()) + 1.0
         {
@@ -42,18 +54,14 @@ impl World {
                 result.blocked = id
                     .to_state()
                     .get_block_collision_shapes_at(&pos)
-                    .any(|shape| shape.at_pos(pos).intersects(&bounds));
+                    .any(|shape| footprint.overlap(&bounds, &shape.at_pos(pos)) > 0.0);
             }
-            let origin = Vector3::new(
-                f64::from(pos.0.x),
-                f64::from(pos.0.y),
-                f64::from(pos.0.z),
-            );
+            let origin = Vector3::new(f64::from(pos.0.x), f64::from(pos.0.y), f64::from(pos.0.z));
             let cell = BoundingBox {
                 min: origin,
                 max: origin.add_raw(1.0, 1.0, 1.0),
             };
-            if !cell.intersects(&bounds) {
+            if !cell.intersects(&envelope) {
                 continue;
             }
             let (fluid, state) = Fluid::fluid_state_of(id);
@@ -71,15 +79,107 @@ impl World {
                 min: origin,
                 max: Vector3::new(cell.max.x, surface, cell.max.z),
             };
-            let volume = overlap_volume(&bounds, &water);
+            let volume = footprint.overlap(&bounds, &water);
             if volume > 0.0 {
                 result.water_volume += volume;
-                result.water_surface = Some(
-                    result.water_surface.map_or(surface, |old| old.max(surface)),
-                );
+                result.water_surface =
+                    Some(result.water_surface.map_or(surface, |old| old.max(surface)));
             }
         }
         Some(result)
+    }
+}
+
+/// The horizontal projection of a yaw-rotated cuboid. Clipping the convex
+/// footprint against each native shape avoids false collisions in AABB corners.
+struct Footprint([[f64; 2]; 4]);
+
+impl Footprint {
+    fn new(bounds: &BoundingBox, yaw: f64) -> Option<Self> {
+        scan_bounds(bounds)?;
+        if !yaw.is_finite() {
+            return None;
+        }
+        let (sin, cos) = yaw.rem_euclid(360.0).to_radians().sin_cos();
+        let cx = (bounds.min.x + bounds.max.x) * 0.5;
+        let cz = (bounds.min.z + bounds.max.z) * 0.5;
+        let corners = [
+            [bounds.min.x, bounds.min.z],
+            [bounds.max.x, bounds.min.z],
+            [bounds.max.x, bounds.max.z],
+            [bounds.min.x, bounds.max.z],
+        ];
+        Some(Self(corners.map(|[x, z]| {
+            let (x, z) = (x - cx, z - cz);
+            [cx + x * cos - z * sin, cz + x * sin + z * cos]
+        })))
+    }
+
+    fn envelope(&self, bounds: &BoundingBox) -> BoundingBox {
+        let mut min = Vector3::new(f64::INFINITY, bounds.min.y, f64::INFINITY);
+        let mut max = Vector3::new(f64::NEG_INFINITY, bounds.max.y, f64::NEG_INFINITY);
+        for [x, z] in self.0 {
+            min.x = min.x.min(x);
+            min.z = min.z.min(z);
+            max.x = max.x.max(x);
+            max.z = max.z.max(z);
+        }
+        BoundingBox { min, max }
+    }
+
+    fn overlap(&self, bounds: &BoundingBox, other: &BoundingBox) -> f64 {
+        let height = (bounds.max.y.min(other.max.y) - bounds.min.y.max(other.min.y)).max(0.0);
+        if height == 0.0 {
+            return 0.0;
+        }
+        let mut polygon = self.0.to_vec();
+        for (axis, limit, lower) in [
+            (0, other.min.x, true),
+            (0, other.max.x, false),
+            (1, other.min.z, true),
+            (1, other.max.z, false),
+        ] {
+            let inside = |p: [f64; 2]| {
+                if lower {
+                    p[axis] >= limit
+                } else {
+                    p[axis] <= limit
+                }
+            };
+            let Some(mut prev) = polygon.last().copied() else {
+                return 0.0;
+            };
+            let mut clipped = Vec::with_capacity(polygon.len() + 1);
+            for point in polygon {
+                if inside(prev) != inside(point) {
+                    let t = (limit - prev[axis]) / (point[axis] - prev[axis]);
+                    let mut crossing = [
+                        prev[0] + t * (point[0] - prev[0]),
+                        prev[1] + t * (point[1] - prev[1]),
+                    ];
+                    crossing[axis] = limit;
+                    clipped.push(crossing);
+                }
+                if inside(point) {
+                    clipped.push(point);
+                }
+                prev = point;
+            }
+            polygon = clipped;
+        }
+        if polygon.len() < 3 {
+            return 0.0;
+        }
+        // Translate to a local origin before the shoelace sum: world
+        // coordinates near the border otherwise lose small intersections.
+        let [ox, oz] = polygon[0];
+        let area: f64 = polygon
+            .windows(2)
+            .map(|pair| {
+                (pair[0][0] - ox) * (pair[1][1] - oz) - (pair[0][1] - oz) * (pair[1][0] - ox)
+            })
+            .sum();
+        area.abs() * 0.5 * height
     }
 }
 
@@ -87,11 +187,7 @@ fn scan_bounds(bounds: &BoundingBox) -> Option<(BlockPos, BlockPos)> {
     let min = [bounds.min.x, bounds.min.y, bounds.min.z];
     let max = [bounds.max.x, bounds.max.y, bounds.max.z];
     if min.iter().zip(max).any(|(&lo, hi)| {
-        !lo.is_finite()
-            || !hi.is_finite()
-            || lo >= hi
-            || lo < -30_000_000.0
-            || hi > 30_000_000.0
+        !lo.is_finite() || !hi.is_finite() || lo >= hi || lo < -30_000_000.0 || hi > 30_000_000.0
     }) {
         return None;
     }
@@ -102,12 +198,6 @@ fn scan_bounds(bounds: &BoundingBox) -> Option<(BlockPos, BlockPos)> {
         .checked_mul(i64::from(max.0.y - min.0.y + 1))?
         .checked_mul(i64::from(max.0.z - min.0.z + 1))?;
     (count <= MAX_SCAN_CELLS).then_some((min, max))
-}
-
-fn overlap_volume(a: &BoundingBox, b: &BoundingBox) -> f64 {
-    (a.max.x.min(b.max.x) - a.min.x.max(b.min.x)).max(0.0)
-        * (a.max.y.min(b.max.y) - a.min.y.max(b.min.y)).max(0.0)
-        * (a.max.z.min(b.max.z) - a.min.z.max(b.min.z)).max(0.0)
 }
 
 #[cfg(test)]
@@ -125,9 +215,35 @@ mod tests {
     fn shallow_water_and_touching_faces() {
         let water = bounds([0.0, 0.0, 0.0], [1.0, 0.5, 1.0]);
         let hull = bounds([0.5, 0.25, 0.0], [1.5, 1.25, 1.0]);
-        assert_eq!(overlap_volume(&hull, &water), 0.125);
+        assert_eq!(
+            Footprint::new(&hull, 0.0).unwrap().overlap(&hull, &water),
+            0.125
+        );
         let above = bounds([0.0, 0.5, 0.0], [1.0, 1.0, 1.0]);
-        assert_eq!(overlap_volume(&above, &water), 0.0);
+        assert_eq!(
+            Footprint::new(&above, 0.0).unwrap().overlap(&above, &water),
+            0.0
+        );
+    }
+
+    #[test]
+    fn rotated_volume_excludes_envelope_corners_and_conserves_area() {
+        let hull = bounds([-1.0, 0.0, -1.0], [1.0, 1.0, 1.0]);
+        let footprint = Footprint::new(&hull, 45.0).unwrap();
+        let corner = bounds([1.0, 0.0, 1.0], [1.5, 1.0, 1.5]);
+        assert!(footprint.envelope(&hull).intersects(&corner));
+        assert_eq!(footprint.overlap(&hull, &corner), 0.0);
+        let mut total = 0.0;
+        for x in -2..2 {
+            for z in -2..2 {
+                let cell = bounds(
+                    [f64::from(x), 0.0, f64::from(z)],
+                    [f64::from(x + 1), 1.0, f64::from(z + 1)],
+                );
+                total += footprint.overlap(&hull, &cell);
+            }
+        }
+        assert!((total - 4.0).abs() < 1e-12);
     }
 
     #[test]
