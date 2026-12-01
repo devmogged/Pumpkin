@@ -58,6 +58,14 @@ pub trait InteractionBehavior: Send + Sync {
     fn loaded(&self, carrier: &InteractionEntity);
     fn tick(&self, carrier: &InteractionEntity);
     fn interact(&self, carrier: &InteractionEntity, player: &Player) -> bool;
+    fn interact_at(
+        &self,
+        carrier: &InteractionEntity,
+        player: &Player,
+        _hit: Option<Vector3<f64>>,
+    ) -> bool {
+        self.interact(carrier, player)
+    }
     fn removed(&self, carrier: &InteractionEntity, reason: RemovalReason);
 }
 
@@ -386,6 +394,17 @@ impl EntityBase for InteractionEntity {
     fn interact_with_hand(&self, player: &Arc<Player>, _: &mut ItemStack, _: Hand) -> Option<bool> {
         self.behavior.get()?;
         Some(self.run(false, |behavior| behavior.interact(self, player)))
+    }
+
+    fn interact_with_hand_at(
+        &self,
+        player: &Arc<Player>,
+        _: &mut ItemStack,
+        _: Hand,
+        hit: Option<Vector3<f64>>,
+    ) -> Option<bool> {
+        self.behavior.get()?;
+        Some(self.run(false, |behavior| behavior.interact_at(self, player, hit)))
     }
 }
 

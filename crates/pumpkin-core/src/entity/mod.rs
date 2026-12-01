@@ -1032,6 +1032,17 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         interact_with_shears(self, player, item_stack, hand)
     }
 
+    /// Entity-relative hit position, when supplied by the client.
+    fn interact_with_hand_at(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: pumpkin_util::Hand,
+        _hit: Option<Vector3<f64>>,
+    ) -> Option<bool> {
+        self.interact_with_hand(player, item_stack, hand)
+    }
+
     fn set_on_fire_for(&self, seconds: f32) {
         let entity = self.get_entity();
         // Exclude fire-immune entities (ex. certain items) from burn damage
@@ -1657,6 +1668,7 @@ pub enum LeashTick {
 struct StableSeats {
     count: usize,
     riders: BTreeMap<i32, usize>,
+    dismounts: Vec<[f64; 3]>,
 }
 
 impl StableSeats {
@@ -1675,6 +1687,20 @@ impl StableSeats {
         let Some(index) = self.available(requested) else {
             return false;
         };
+        self.riders.insert(rider, index);
+        true
+    }
+
+    fn switch(&mut self, rider: i32, index: usize) -> bool {
+        let Some(&current) = self.riders.get(&rider) else {
+            return false;
+        };
+        if current == index {
+            return true;
+        }
+        if self.available(Some(index)).is_none() {
+            return false;
+        }
         self.riders.insert(rider, index);
         true
     }
@@ -1700,6 +1726,10 @@ mod stable_seat_tests {
         assert_eq!(seats.riders.get(&10), Some(&23));
         assert_eq!(seats.riders.get(&12), Some(&1));
         assert_eq!(seats.riders.get(&13), Some(&0));
+        assert!(!seats.switch(13, 23));
+        assert!(seats.switch(13, 22));
+        assert_eq!(seats.riders.get(&12), Some(&1));
+        assert_eq!(seats.riders.get(&13), Some(&22));
     }
 }
 
@@ -5952,6 +5982,9 @@ impl Entity {
             return false;
         }
         next.count = count;
+        if next.dismounts.len() != count {
+            next.dismounts.clear();
+        }
         for passenger in passengers.iter() {
             if !next.reserve(passenger.get_entity().entity_id, None) {
                 return false;
@@ -5969,6 +6002,72 @@ impl Entity {
             .riders
             .get(&passenger)
             .copied()
+    }
+
+    /// Change a mounted rider's seat without changing the passenger list.
+    pub fn switch_passenger_seat(
+        &self,
+        vehicle: &dyn EntityBase,
+        passenger: i32,
+        index: usize,
+    ) -> bool {
+        let rider = {
+            let passengers = self
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(rider) = passengers
+                .iter()
+                .find(|rider| rider.get_entity().entity_id == passenger)
+            else {
+                return false;
+            };
+            let mut seats = self
+                .stable_seats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !seats
+                .as_mut()
+                .is_some_and(|seats| seats.switch(passenger, index))
+            {
+                return false;
+            }
+            rider.clone()
+        };
+        position_rider(vehicle, rider.as_ref());
+        if let Some(player) = rider.get_player() {
+            let id = player.teleport_id_count.fetch_add(1, Relaxed) + 1;
+            let pos = rider.get_entity().pos.load();
+            *player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id.into(), pos));
+            player.try_send_client_packet(&CPlayerPosition::new(
+                id.into(),
+                pos,
+                Vector3::new(0.0, 0.0, 0.0),
+                0.0,
+                0.0,
+                vec![PositionFlag::YRot, PositionFlag::XRot],
+            ));
+        }
+        true
+    }
+
+    /// Optional exact local dismount point for each fixed seat.
+    pub fn set_stable_seat_dismounts(&self, offsets: Vec<[f64; 3]>) -> bool {
+        let mut seats = self
+            .stable_seats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(seats) = seats.as_mut() else {
+            return false;
+        };
+        if !offsets.is_empty() && offsets.len() != seats.count {
+            return false;
+        }
+        seats.dismounts = offsets;
+        true
     }
 
     fn reserve_passenger_seat(&self, passenger: i32, requested: Option<usize>) -> bool {
@@ -5992,15 +6091,14 @@ impl Entity {
             })
     }
 
-    fn release_passenger_seat(&self, passenger: i32) {
-        if let Some(seats) = self
+    fn release_passenger_seat(&self, passenger: i32) -> Option<[f64; 3]> {
+        let mut seats = self
             .stable_seats
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-        {
-            seats.riders.remove(&passenger);
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seats = seats.as_mut()?;
+        let index = seats.riders.remove(&passenger)?;
+        seats.dismounts.get(index).copied()
     }
 
     /// Set preferred local dismount candidates; unsafe positions are skipped at dismount.
@@ -6387,7 +6485,7 @@ impl Entity {
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
             .map(|index| {
                 let passenger = passengers.remove(index);
-                self.release_passenger_seat(passenger_id);
+                let _ = self.release_passenger_seat(passenger_id);
                 *passenger
                     .get_entity()
                     .vehicle
@@ -6459,17 +6557,18 @@ impl Entity {
             return;
         }
 
-        let (removed_passenger, passenger_ids, is_last_passenger) = {
+        let (removed_passenger, passenger_ids, is_last_passenger, seat_dismount) = {
             let mut passengers = self
                 .passengers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut seat_dismount = None;
             let removed_passenger = passengers
                 .iter()
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    self.release_passenger_seat(passenger_id);
+                    seat_dismount = self.release_passenger_seat(passenger_id);
                     *passenger
                         .get_entity()
                         .vehicle
@@ -6483,7 +6582,12 @@ impl Entity {
                 .iter()
                 .map(|p| VarInt(p.get_entity().entity_id))
                 .collect();
-            (removed_passenger, passenger_ids, is_last_passenger)
+            (
+                removed_passenger,
+                passenger_ids,
+                is_last_passenger,
+                seat_dismount,
+            )
         };
 
         let chunk_pos = self.chunk_pos.load();
@@ -6640,8 +6744,20 @@ impl Entity {
             let fallback_pos =
                 Vector3::new(self.pos.load().x, vehicle_box.max.y, self.pos.load().z);
 
-            let dismount_pos = self
-                .custom_dismount_position(passenger_entity, &world)
+            let dismount_pos = seat_dismount
+                .and_then(|offset| {
+                    let target = self.pos.load() + attachment_point(offset, 1.0, self.yaw.load());
+                    let dimensions = passenger_entity.get_dimensions(EntityPose::Standing);
+                    let bounds =
+                        BoundingBox::new_from_pos(target.x, target.y, target.z, &dimensions);
+                    if dismount_helper::can_dismount_to(&world, &bounds) {
+                        passenger_entity.set_pose(EntityPose::Standing);
+                        Some(target)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| self.custom_dismount_position(passenger_entity, &world))
                 .or_else(|| {
                     vehicle
                         .as_ref()
