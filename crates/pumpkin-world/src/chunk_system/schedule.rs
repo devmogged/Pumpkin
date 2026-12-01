@@ -3,7 +3,7 @@ use super::chunk_holder::ChunkHolder;
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::dag::{DAG, EdgeKey, Node, NodeKey};
 use super::generation_cache::{Cache, SurfaceBiomeNeighborhood};
-use super::worker_logic::{RecvChunk, io_read_work, io_write_work};
+use super::worker_logic::{RecvChunk, WriteRequest, io_read_work, io_write_work};
 use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
@@ -90,7 +90,7 @@ pub struct GenerationSchedule {
     last_dependency_gc: Instant,
     recv_chunk: crossbeam::channel::Receiver<(ChunkPos, RecvChunk)>,
     io_read: tokio::sync::mpsc::Sender<Vec<ChunkPos>>,
-    io_write: tokio::sync::mpsc::Sender<Vec<(ChunkPos, Chunk)>>,
+    io_write: tokio::sync::mpsc::Sender<WriteRequest>,
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
     lighting_config: LightingEngineConfig,
@@ -1010,7 +1010,7 @@ impl GenerationSchedule {
             *data.entry(*pos).or_insert(0) += 1;
         }
         drop(data);
-        if let Err(e) = self.io_write.blocking_send(chunks) {
+        if let Err(e) = self.io_write.blocking_send(WriteRequest::Chunks(chunks)) {
             error!(
                 "Failed to send chunks to io write thread during save (may have shut down): {:?}",
                 e
@@ -1065,7 +1065,7 @@ impl GenerationSchedule {
         }
         drop(data);
 
-        if let Err(e) = self.io_write.blocking_send(chunks) {
+        if let Err(e) = self.io_write.blocking_send(WriteRequest::Chunks(chunks)) {
             error!("Failed to send chunks to io write thread: {:?}", e);
         }
     }
@@ -1366,6 +1366,12 @@ impl GenerationSchedule {
             }
             if level.should_save.swap(false, Relaxed) {
                 self.save_all_chunk(false);
+            }
+            while let Some(reply) = level.flush_requests.pop() {
+                self.save_all_chunk(false);
+                if self.io_write.blocking_send(WriteRequest::Flush(reply)).is_err() {
+                    error!("Region writer stopped during manual save");
+                }
             }
             if level.shut_down_chunk_system.load(Relaxed) {
                 info!("Saving chunks before shutdown...");

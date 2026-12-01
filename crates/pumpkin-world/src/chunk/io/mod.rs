@@ -80,7 +80,7 @@ where
     fn flush_due(&self) -> impl Future<Output = ()> + Send + '_;
 
     /// Writes every staged chunk and syncs the region files.
-    fn flush_all(&self) -> impl Future<Output = ()> + Send + '_;
+    fn flush_all(&self) -> impl Future<Output = Result<(), String>> + Send + '_;
 
     /// Checks whether a chunk exists on disk or in pending saves without loading or decoding it.
     fn is_chunk_generated<'a>(
