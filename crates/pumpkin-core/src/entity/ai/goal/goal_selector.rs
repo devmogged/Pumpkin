@@ -174,11 +174,21 @@ impl GoalSelector {
 
     /// Copies registered mod goal states without borrowing or invoking their callbacks.
     pub fn debug_goals(&self) -> Vec<(u64, u8, bool, Controls)> {
-        Self::snapshot(self).iter().filter_map(|entry| {
-            let key = entry.debug_key?;
-            entry.registered.load(Relaxed).then(|| (key, entry.priority,
-                entry.is_running(), entry.controls.load()))
-        }).take(128).collect()
+        Self::snapshot(self)
+            .iter()
+            .filter_map(|entry| {
+                let key = entry.debug_key?;
+                entry.registered.load(Relaxed).then(|| {
+                    (
+                        key,
+                        entry.priority,
+                        entry.is_running(),
+                        entry.controls.load(),
+                    )
+                })
+            })
+            .take(128)
+            .collect()
     }
 
     fn retire_matching(

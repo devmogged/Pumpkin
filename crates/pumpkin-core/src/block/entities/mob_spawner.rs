@@ -1,19 +1,20 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicI32, Ordering},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{entity::EntityType, world::WorldEvent};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use crate::{
-    block::entities::BlockEntity, entity::EntityBase, entity::mob::spawn::finalize_spawn,
+    block::entities::BlockEntity,
+    entity::{EntityBase, mob::spawn::finalize_spawn},
+    item::items::spawn_egg::{CUSTOM_SPAWN_KIND, create_spawn_target, matches_spawn_target},
     world::World,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct SpawnerParams {
     pub delay: i32,
     pub min_delay: i32,
@@ -23,6 +24,7 @@ pub(crate) struct SpawnerParams {
     pub max_nearby_entities: i32,
     pub required_player_range: i32,
     pub entity_type: Option<&'static EntityType>,
+    pub custom_kind: Option<String>,
 }
 
 pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtCompound) {
@@ -38,6 +40,9 @@ pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtComp
         let mut spawn_entry = NbtCompound::new();
         let mut entity_nbt = NbtCompound::new();
         entity_nbt.put_string("id", format!("minecraft:{}", entity_type.resource_name));
+        if let Some(kind) = &params.custom_kind {
+            entity_nbt.put_string(CUSTOM_SPAWN_KIND, kind.clone());
+        }
         spawn_entry.put_compound("entity", entity_nbt);
         nbt.put_compound("SpawnData", spawn_entry);
     }
@@ -101,6 +106,11 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
         max_nearby_entities,
         required_player_range,
         entity_type,
+        custom_kind: nbt
+            .get_compound("SpawnData")
+            .and_then(|data| data.get_compound("entity"))
+            .and_then(|entity| entity.get_string(CUSTOM_SPAWN_KIND))
+            .map(ToString::to_string),
     }
 }
 
@@ -160,7 +170,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         .iter()
         .filter(|e| {
             let ent = e.get_entity();
-            if ent.entity_type.id != entity_type.id {
+            if !matches_spawn_target(entity_type, params.custom_kind.as_deref(), e.as_ref()) {
                 return false;
             }
             let pos = ent.pos.load();
@@ -203,8 +213,11 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         ) {
             continue;
         }
-        let entity =
-            crate::entity::r#type::from_type(entity_type, spawn_pos, world, uuid::Uuid::new_v4());
+        let Some(entity) =
+            create_spawn_target(entity_type, params.custom_kind.as_deref(), world, spawn_pos)
+        else {
+            continue;
+        };
         let yaw = rand::random::<f32>() * 360.0;
         entity.get_entity().set_rotation(yaw, 0.0);
 
@@ -245,7 +258,7 @@ pub struct MobSpawnerBlockEntity {
     pub spawn_range: i32,
     pub max_nearby_entities: i32,
     pub required_player_range: i32,
-    pub entity_type: AtomicCell<Option<&'static EntityType>>,
+    spawn_target: Mutex<(Option<&'static EntityType>, Option<String>)>,
 }
 
 impl MobSpawnerBlockEntity {
@@ -269,11 +282,15 @@ impl MobSpawnerBlockEntity {
             spawn_range: Self::DEFAULT_SPAWN_RANGE,
             max_nearby_entities: Self::DEFAULT_MAX_NEARBY_ENTITIES,
             required_player_range: Self::DEFAULT_REQUIRED_PLAYER_RANGE,
-            entity_type: AtomicCell::new(entity_type),
+            spawn_target: Mutex::new((entity_type, None)),
         }
     }
 
     fn params(&self) -> SpawnerParams {
+        let target = self
+            .spawn_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         SpawnerParams {
             delay: self.delay.load(Ordering::Relaxed),
             min_delay: self.min_delay,
@@ -282,7 +299,8 @@ impl MobSpawnerBlockEntity {
             spawn_range: self.spawn_range,
             max_nearby_entities: self.max_nearby_entities,
             required_player_range: self.required_player_range,
-            entity_type: self.entity_type.load(),
+            entity_type: target.0,
+            custom_kind: target.1.clone(),
         }
     }
 
@@ -291,7 +309,15 @@ impl MobSpawnerBlockEntity {
     }
 
     pub fn set_entity_type(&self, entity_type: &'static EntityType) {
-        self.entity_type.store(Some(entity_type));
+        self.set_spawn_target(entity_type, None);
+    }
+
+    pub(crate) fn set_spawn_target(&self, entity_type: &'static EntityType, kind: Option<&str>) {
+        *self
+            .spawn_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            (Some(entity_type), kind.map(ToString::to_string));
     }
 }
 
@@ -324,7 +350,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
             spawn_range: params.spawn_range,
             max_nearby_entities: params.max_nearby_entities,
             required_player_range: params.required_player_range,
-            entity_type: AtomicCell::new(params.entity_type),
+            spawn_target: Mutex::new((params.entity_type, params.custom_kind)),
         }
     }
 
@@ -342,7 +368,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let entity_id = self.entity_type.load().map_or_else(String::new, |et| {
+        let entity_id = self.params().entity_type.map_or_else(String::new, |et| {
             super::bedrock::bedrock_item_name(et.resource_name)
         });
         Some(
@@ -365,5 +391,35 @@ impl BlockEntity for MobSpawnerBlockEntity {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_spawn_target_survives_reload_and_vanilla_egg_clears_it() {
+        let pos = BlockPos::new(0, 64, 0);
+        let spawner = MobSpawnerBlockEntity::new(pos, Some(&EntityType::PIG));
+        spawner.set_spawn_target(&EntityType::PIG, Some("fixture:alpha"));
+        let mut nbt = NbtCompound::new();
+        spawner.write_spawner_nbt(&mut nbt);
+        let restored = MobSpawnerBlockEntity::from_nbt(&nbt, pos);
+        assert_eq!(
+            restored.params().custom_kind.as_deref(),
+            Some("fixture:alpha")
+        );
+        assert_eq!(
+            restored.params().entity_type.map(|ty| ty.id),
+            Some(EntityType::PIG.id)
+        );
+
+        restored.set_entity_type(&EntityType::COW);
+        let mut nbt = NbtCompound::new();
+        restored.write_spawner_nbt(&mut nbt);
+        let params = parse_spawner_nbt(&nbt);
+        assert_eq!(params.custom_kind, None);
+        assert_eq!(params.entity_type.map(|ty| ty.id), Some(EntityType::COW.id));
     }
 }

@@ -542,7 +542,11 @@ impl EntityBase for ArrowEntity {
                 ProjectileHit::Entity { entity, .. } => Some(entity.as_ref()),
                 ProjectileHit::Block { .. } => None,
             };
-            if ammo.before_impact.as_ref().is_some_and(|callback| callback(self, target)) {
+            if ammo
+                .before_impact
+                .as_ref()
+                .is_some_and(|callback| callback(self, target))
+            {
                 self.entity.remove();
                 return;
             }

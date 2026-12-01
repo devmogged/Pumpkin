@@ -417,9 +417,10 @@ impl Mob for ArmadilloEntity {
         damage: f32,
     ) -> (f32, f32) {
         self.mob_entity.reset_love_ticks();
-        let damage_result = self.mob_entity
-            .living_entity
-            .actually_hurt(caller, damage_type, source, cause, damage);
+        let damage_result =
+            self.mob_entity
+                .living_entity
+                .actually_hurt(caller, damage_type, source, cause, damage);
         if self.mob_entity.is_no_ai() || self.mob_entity.living_entity.is_dead_or_dying() {
             return damage_result;
         }

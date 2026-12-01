@@ -785,6 +785,13 @@ impl ScreenHandler for NativeMenu {
         drop(stored);
         if committed {
             for effect in effects {
+                // The saved-data checkpoint owns staged world drops.
+                if save.is_some()
+                    && let SlotClickEffect::Drop(stack, _) = &effect
+                {
+                    player.record_durable_menu_drop(stack);
+                    continue;
+                }
                 effect.apply(player);
             }
         } else {

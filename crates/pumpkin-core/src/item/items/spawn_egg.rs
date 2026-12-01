@@ -1,5 +1,5 @@
 use crate::block::registry::BlockActionResult;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::block::entities::mob_spawner::MobSpawnerBlockEntity;
 use crate::entity::EntityBase;
@@ -38,6 +38,76 @@ use pumpkin_util::{Difficulty, Hand};
 use uuid::Uuid;
 
 pub struct SpawnEggItem;
+
+/// An embedder's registered mob identity and its vanilla protocol carrier.
+#[derive(Clone, Copy)]
+pub struct CustomEggTarget {
+    pub kind: &'static str,
+    pub carrier: &'static EntityType,
+}
+
+pub trait CustomSpawnEggs: Send + Sync {
+    fn target(&self, item: &Item) -> Option<CustomEggTarget>;
+    fn kind(&self, entity: &dyn EntityBase) -> Option<&'static str>;
+    fn create(
+        &self,
+        kind: &str,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+    ) -> Option<Arc<dyn EntityBase>>;
+}
+
+static CUSTOM_EGGS: OnceLock<Box<dyn CustomSpawnEggs>> = OnceLock::new();
+
+pub fn install_custom_spawn_eggs(eggs: Box<dyn CustomSpawnEggs>) -> bool {
+    CUSTOM_EGGS.set(eggs).is_ok()
+}
+
+pub(crate) fn custom_egg_target(item: &Item) -> Option<CustomEggTarget> {
+    if item.id < Item::VANILLA_COUNT {
+        return None;
+    }
+    CUSTOM_EGGS.get()?.target(item)
+}
+
+pub(crate) const CUSTOM_SPAWN_KIND: &str = "pumpkin:custom_spawn_kind";
+
+/// Never substitute a carrier when the saved custom type is unavailable.
+pub(crate) fn create_spawn_target(
+    carrier: &'static EntityType,
+    kind: Option<&str>,
+    world: &Arc<World>,
+    position: Vector3<f64>,
+) -> Option<Arc<dyn EntityBase>> {
+    match kind {
+        Some(kind) => CUSTOM_EGGS
+            .get()?
+            .create(kind, world, position)
+            .filter(|entity| matches_spawn_target(carrier, Some(kind), entity.as_ref())),
+        None => Some(from_type(carrier, position, world, Uuid::new_v4())),
+    }
+}
+
+pub(crate) fn matches_spawn_target(
+    carrier: &EntityType,
+    kind: Option<&str>,
+    entity: &dyn EntityBase,
+) -> bool {
+    if entity.get_entity().entity_type.id != carrier.id {
+        return false;
+    }
+    match kind {
+        Some(kind) => CUSTOM_EGGS.get().and_then(|eggs| eggs.kind(entity)) == Some(kind),
+        None => CUSTOM_EGGS
+            .get()
+            .and_then(|eggs| eggs.kind(entity))
+            .is_none(),
+    }
+}
+
+pub(crate) fn egg_kind(stack: &ItemStack) -> Option<&'static str> {
+    custom_egg_target(stack.item).map(|target| target.kind)
+}
 
 impl ItemMetadata for SpawnEggItem {
     fn ids() -> Box<[u16]> {
@@ -93,6 +163,9 @@ fn can_place_op_nbt(player: &Player) -> bool {
 /// (`SpawnEggItem.getType(ItemStack)` in `26.3`), falling back to the base egg mapping if stripped.
 #[must_use]
 pub(crate) fn entity_type_from_spawn_egg_stack(stack: &ItemStack) -> Option<&'static EntityType> {
+    if let Some(target) = custom_egg_target(stack.item) {
+        return Some(target.carrier);
+    }
     stack
         .get_data_component::<EntityDataImpl>()
         .and_then(EntityDataImpl::get_entity_type)
@@ -124,6 +197,10 @@ fn apply_entity_data(item: &ItemStack, mob: &dyn EntityBase, user: Option<&Playe
     let mut nbt = nbt.clone();
     for key in ["id", "UUID", "Pos"] {
         nbt.child_tags.remove(key);
+    }
+    // An egg's carrier data must not replace the registered mob's identity or state.
+    if egg_kind(item).is_some() {
+        nbt.child_tags.remove("data");
     }
     if !nbt.is_empty() {
         // Vanilla TypedEntityData.loadInto merges into the mob's own save so unset keys keep their state.
@@ -278,7 +355,9 @@ impl ItemBehaviour for SpawnEggItem {
                 f64::from(hit_pos.0.z) + 0.5,
             );
             let spawn_yaw = wrap_degrees(rand::random::<f32>() * 360.0) % 360.0;
-            let mob = from_type(entity_type, pos, &world, Uuid::new_v4());
+            let Some(mob) = create_spawn_target(entity_type, egg_kind(&stack), &world, pos) else {
+                return;
+            };
             mob.get_entity().set_rotation(spawn_yaw, 0.0);
 
             prepare_egg_mob(
@@ -326,7 +405,7 @@ impl ItemBehaviour for SpawnEggItem {
                     .as_any()
                     .downcast_ref::<MobSpawnerBlockEntity>()
                 {
-                    spawner.set_entity_type(entity_type);
+                    spawner.set_spawn_target(entity_type, egg_kind(item));
                     world.update_block_entity(&block_entity);
                     world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
                     item.decrement_unless_creative(player.gamemode.load(), 1);
@@ -336,7 +415,7 @@ impl ItemBehaviour for SpawnEggItem {
                     .as_any()
                     .downcast_ref::<crate::block::entities::trial_spawner::TrialSpawnerBlockEntity>()
                 {
-                    trial_spawner.set_entity_type(entity_type, &world);
+                    trial_spawner.set_spawn_target(entity_type, egg_kind(item), &world);
                     world.update_block_entity(&block_entity);
                     world.emit_game_event(GameEvent::BlockChange.name(), location.to_f64());
                     item.decrement_unless_creative(player.gamemode.load(), 1);
@@ -361,7 +440,9 @@ impl ItemBehaviour for SpawnEggItem {
             );
             let yaw = wrap_degrees(rand::random::<f32>() * 360.0) % 360.0;
 
-            let mob = from_type(entity_type, pos, &world, Uuid::new_v4());
+            let Some(mob) = create_spawn_target(entity_type, egg_kind(item), &world, pos) else {
+                return BlockActionResult::Fail;
+            };
 
             mob.get_entity().set_rotation(yaw, 0.0);
 
@@ -394,7 +475,7 @@ impl ItemBehaviour for SpawnEggItem {
         entity: Arc<dyn EntityBase>,
     ) -> bool {
         if let Some(entity_type) = entity_type_from_spawn_egg_stack(item)
-            && entity.get_entity().entity_type.id == entity_type.id
+            && matches_spawn_target(entity_type, egg_kind(item), entity.as_ref())
         {
             let world = player.world();
             if is_disallowed_in_peaceful(entity_type, &world) {
@@ -403,13 +484,20 @@ impl ItemBehaviour for SpawnEggItem {
             let pos = entity.get_entity().pos.load();
             // Vanilla `spawnOffspringFromSpawnEgg`: the clicked animal is both parents, so the
             // baby gets its variant and attributes.
-            let mob = entity
-                .get_mob()
-                .and_then(crate::entity::mob::Mob::as_animal)
-                .map_or_else(
-                    || from_type(entity_type, pos, &world, Uuid::new_v4()),
-                    |animal| animal.get_breed_offspring(entity.as_ref()),
-                );
+            let mob = if let Some(kind) = egg_kind(item) {
+                let Some(mob) = create_spawn_target(entity_type, Some(kind), &world, pos) else {
+                    return false;
+                };
+                mob
+            } else {
+                entity
+                    .get_mob()
+                    .and_then(crate::entity::mob::Mob::as_animal)
+                    .map_or_else(
+                        || from_type(entity_type, pos, &world, Uuid::new_v4()),
+                        |animal| animal.get_breed_offspring(entity.as_ref()),
+                    )
+            };
             // no baby form, no offspring.
             if !mob
                 .get_mob()

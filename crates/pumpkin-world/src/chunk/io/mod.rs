@@ -75,6 +75,15 @@ where
         chunks_data: Vec<(Vector2<i32>, Self::Data)>,
     ) -> impl Future<Output = Result<(), ChunkWritingError>> + Send + 'a;
 
+    /// Save a chunk and acknowledge its region's synchronous flush.
+    /// The caller must fence replacement of this chunk until acknowledgement.
+    fn save_chunk_durable<'a>(
+        &'a self,
+        folder: &'a LevelFolder,
+        pos: Vector2<i32>,
+        data: Self::Data,
+    ) -> impl Future<Output = Result<(), ChunkWritingError>> + Send + 'a;
+
     /// Writes regions whose staged chunks have waited long enough and drops idle regions
     /// from the cache.
     fn flush_due(&self) -> impl Future<Output = ()> + Send + '_;

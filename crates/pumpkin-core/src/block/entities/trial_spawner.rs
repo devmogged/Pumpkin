@@ -1035,7 +1035,15 @@ impl TrialSpawner {
 
     #[allow(clippy::too_many_lines)]
     pub fn spawn_mob(&mut self, world: &Arc<World>, spawner_pos: BlockPos) -> Option<Uuid> {
-        let (entity_type, spawn_range, equipment_loot_table, is_baby, slime_size, only_id) = {
+        let (
+            entity_type,
+            spawn_range,
+            equipment_loot_table,
+            is_baby,
+            slime_size,
+            only_id,
+            custom_kind,
+        ) = {
             let active_cfg = if self.is_ominous {
                 &self.config.ominous
             } else {
@@ -1062,8 +1070,20 @@ impl TrialSpawner {
                     .or_else(|| r.get_int("Size").map(|i| i as i8))
             });
             // finalizes only when the entity compound is just the id.
-            let only_id = raw.is_none_or(|r| r.child_tags.len() <= 1);
-            (ent_type, active_cfg.spawn_range, equip, baby, size, only_id)
+            let custom_kind = raw
+                .and_then(|r| r.get_string(crate::item::items::spawn_egg::CUSTOM_SPAWN_KIND))
+                .map(ToString::to_string);
+            let only_id =
+                raw.is_none_or(|r| r.child_tags.len() <= 1 + usize::from(custom_kind.is_some()));
+            (
+                ent_type,
+                active_cfg.spawn_range,
+                equip,
+                baby,
+                size,
+                only_id,
+                custom_kind,
+            )
         };
 
         let mut rng = rand::rng();
@@ -1105,8 +1125,13 @@ impl TrialSpawner {
         }
 
         let spawn_pos = chosen_pos?;
-        let entity_uuid = Uuid::new_v4();
-        let entity = crate::entity::r#type::from_type(entity_type, spawn_pos, world, entity_uuid);
+        let entity = crate::item::items::spawn_egg::create_spawn_target(
+            entity_type,
+            custom_kind.as_deref(),
+            world,
+            spawn_pos,
+        )?;
+        let entity_uuid = entity.get_entity().entity_uuid;
 
         let yaw = rng.random::<f32>() * 360.0;
         entity.get_entity().set_rotation(yaw, 0.0);
@@ -1671,8 +1696,33 @@ impl TrialSpawnerBlockEntity {
     }
 
     pub fn set_entity_type(&self, entity_type: &'static EntityType, world: &Arc<World>) {
+        self.set_spawn_target(entity_type, None, world);
+    }
+
+    pub(crate) fn set_spawn_target(
+        &self,
+        entity_type: &'static EntityType,
+        kind: Option<&str>,
+        world: &Arc<World>,
+    ) {
         if let Ok(mut spawner) = self.trial_spawner.lock() {
             spawner.override_entity_to_spawn(entity_type, world, self.position);
+            if let Some(kind) = kind {
+                let config = &mut spawner.config;
+                for variant in [&mut config.normal, &mut config.ominous] {
+                    for potential in &mut variant.spawn_potentials {
+                        let raw = potential
+                            .data
+                            .raw_entity_nbt
+                            .get_or_insert_with(NbtCompound::new);
+                        raw.put_string("id", format!("minecraft:{}", entity_type.resource_name));
+                        raw.put_string(
+                            crate::item::items::spawn_egg::CUSTOM_SPAWN_KIND,
+                            kind.to_owned(),
+                        );
+                    }
+                }
+            }
         }
     }
 
