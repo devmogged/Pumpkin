@@ -10000,6 +10000,14 @@ impl InventoryPlayer for Player {
         )
     }
 
+    fn can_cook(
+        &self,
+        item: &pumpkin_data::item::Item,
+        kind: pumpkin_data::recipes::CookingRecipeKind,
+    ) -> bool {
+        crate::server::recipe::cooking_recipe(&self.world(), item, kind).is_some()
+    }
+
     fn award_experience(&self, amount: i32) {
         debug!("Player::award_experience called with amount={amount}");
         if amount > 0 {
