@@ -3143,7 +3143,7 @@ mod tests {
             (WorldgenOverrides::default(), NoiseSettings::OVERWORLD),
         ] {
             let resolved = overrides
-                .resolve_dimensions(vec![overworld], &saved.dimensions, &types)
+                .resolve_dimensions(vec![overworld.clone()], &saved.dimensions, &types)
                 .expect("resolve overworld");
             assert_eq!(resolved.len(), 1);
             assert_eq!(resolved[0].minecraft_name, id);
@@ -3152,7 +3152,7 @@ mod tests {
                 &LevelConfig::default(),
                 world.path().to_path_buf(),
                 0,
-                resolved[0],
+                resolved[0].clone(),
                 Some(&overrides),
             );
             assert_eq!(level.dimension_type_id, 0);
