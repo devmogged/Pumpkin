@@ -1040,6 +1040,18 @@ impl Level {
         }
     }
 
+    /// Persist an entity chunk with an explicit disk acknowledgement.
+    /// The caller must fence competing entity snapshots and chunk activation.
+    pub async fn write_entity_chunk_durable(
+        &self,
+        pos: Vector2<i32>,
+        chunk: SyncEntityChunk,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        self.entity_saver
+            .save_chunk_durable(&self.level_folder, pos, chunk)
+            .await
+    }
+
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
         self.loaded_chunks.contains_key(coordinates)
     }

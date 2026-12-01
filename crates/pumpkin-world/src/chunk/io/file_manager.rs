@@ -506,6 +506,29 @@ where
         results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }
 
+    async fn save_chunk_durable<'a>(
+        &'a self,
+        folder: &'a LevelFolder,
+        pos: Vector2<i32>,
+        chunk: Self::Data,
+    ) -> Result<(), ChunkWritingError> {
+        let region = region_of(pos);
+        // Keep the entry alive across staging and sync, including when an
+        // ordinary save drains our pending entry first.
+        let entry = self.entry(region, D::file_path(folder, &R::file_name(region)));
+        chunk.mark_dirty(true);
+        entry
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(region_chunk_index(pos), chunk);
+        entry.save_pending(self.config.clone()).await?;
+        run_blocking(move || entry.flush(true, false))
+            .await
+            .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err)))?
+            .map_err(ChunkWritingError::IoError)
+    }
+
     async fn flush_due(&self) {
         self.flush_entries(false, true).await;
         self.evict();
@@ -672,6 +695,19 @@ where
         }
     }
 
+    async fn save_chunk_durable<'a>(
+        &'a self,
+        folder: &'a LevelFolder,
+        pos: Vector2<i32>,
+        data: Self::Data,
+    ) -> Result<(), ChunkWritingError> {
+        match self {
+            Self::Linear(io) => io.save_chunk_durable(folder, pos, data).await,
+            Self::Anvil(io) => io.save_chunk_durable(folder, pos, data).await,
+            Self::Pump(io) => io.save_chunk_durable(folder, pos, data).await,
+        }
+    }
+
     async fn flush_due(&self) {
         match self {
             Self::Linear(io) => io.flush_due().await,
@@ -817,6 +853,39 @@ mod tests {
         let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
         let chunk = ChunkEntityData::from_bytes(&nbt, Vector2::new(0, 0)).unwrap();
         assert_eq!(*chunk.data.lock().unwrap(), vec![entity]);
+    }
+
+    #[tokio::test]
+    async fn durable_entity_save_reports_failure_and_reopens_exact_record() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let entities = &folder.entities_folder;
+        std::fs::write(entities, b"not a directory").unwrap();
+        let manager =
+            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let chunk = Arc::new(entity_chunk(0));
+        let mut entity = pumpkin_nbt::compound::NbtCompound::new();
+        entity.put_string("id", "minecraft:item".into());
+        entity.put_int("Age", 123);
+        chunk.data.lock().unwrap().push(entity.clone());
+        assert!(
+            manager
+                .save_chunk_durable(&folder, pos, chunk.clone())
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(entities).unwrap();
+        std::fs::create_dir(entities).unwrap();
+        manager
+            .save_chunk_durable(&folder, pos, chunk)
+            .await
+            .unwrap();
+        // No shutdown or periodic flush can supply the acknowledgement.
+        let reopened = AnvilRegion::open(&entities.join("r.0.0.mca"), pos).unwrap();
+        let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
+        let restored = ChunkEntityData::from_bytes(&nbt, pos).unwrap();
+        assert_eq!(*restored.data.lock().unwrap(), vec![entity]);
     }
 
     #[tokio::test]
