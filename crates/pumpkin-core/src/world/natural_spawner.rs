@@ -32,17 +32,19 @@ use uuid::Uuid;
 const MAGIC_NUMBER: i32 = 17 * 17;
 
 /// A natural spawn entry an embedder adds to biome spawn pools, for a mob Pumpkin doesn't define.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct EmbedderSpawn {
     /// The embedder's id for the mob, handed back to `check` and `create`.
     pub id: &'static str,
+    /// Stable registration index within the embedder's mob type.
+    pub index: usize,
     /// The vanilla type whose size, spawn costs, caps and despawn rules the mob uses.
     pub carrier: &'static EntityType,
     /// Native dimensions for the registered type when they differ from the carrier.
     pub dimensions: Option<pumpkin_util::math::boundingbox::EntityDimensions>,
     /// The pool it is in.
     pub category: &'static MobCategory,
-    pub location: SpawnLocation,
+    pub location: &'static SpawnLocation,
     pub weight: i32,
     pub min_count: i32,
     pub max_count: i32,
@@ -51,25 +53,19 @@ pub struct EmbedderSpawn {
 }
 
 pub type EmbedderSpawnFactory =
-    fn(&Arc<World>, &'static EmbedderSpawn, Vector3<f64>) -> Option<Arc<dyn EntityBase>>;
+    fn(&Arc<World>, &EmbedderSpawn, Vector3<f64>) -> Option<Arc<dyn EntityBase>>;
 
 /// Hooks that let an embedder add mobs to the natural spawner.
 pub struct EmbedderSpawns {
     /// Extra entries for a biome's pool of one category.
-    pub entries: fn(&'static Biome, &'static MobCategory) -> &'static [EmbedderSpawn],
+    pub entries: fn(&'static Biome, &'static MobCategory) -> Arc<[EmbedderSpawn]>,
     /// The mob's own spawn rule at a position (vanilla `SpawnPlacements` predicate).
-    pub check: fn(&Arc<World>, &'static EmbedderSpawn, &BlockPos, EntitySpawnReason) -> bool,
+    pub check: fn(&Arc<World>, &EmbedderSpawn, &BlockPos, EntitySpawnReason) -> bool,
     /// Create the mob at a position without adding it to the world.
     pub create: EmbedderSpawnFactory,
     /// Called after insertion; returning true marks the group as claimed for later members.
-    pub spawned: fn(
-        &Arc<World>,
-        &'static EmbedderSpawn,
-        &dyn EntityBase,
-        EntitySpawnReason,
-        u64,
-        bool,
-    ) -> bool,
+    pub spawned:
+        fn(&Arc<World>, &EmbedderSpawn, &dyn EntityBase, EntitySpawnReason, u64, bool) -> bool,
 }
 
 static NEXT_SPAWN_GROUP: AtomicU64 = AtomicU64::new(1);
@@ -81,20 +77,18 @@ pub fn install_embedder_spawns(spawns: EmbedderSpawns) -> bool {
     EMBEDDER_SPAWNS.set(spawns).is_ok()
 }
 
-fn embedder_entries(
-    biome: &'static Biome,
-    category: &'static MobCategory,
-) -> &'static [EmbedderSpawn] {
-    EMBEDDER_SPAWNS
-        .get()
-        .map_or(&[], |spawns| (spawns.entries)(biome, category))
+fn embedder_entries(biome: &'static Biome, category: &'static MobCategory) -> Arc<[EmbedderSpawn]> {
+    EMBEDDER_SPAWNS.get().map_or_else(
+        || Arc::<[EmbedderSpawn]>::from([]),
+        |spawns| (spawns.entries)(biome, category),
+    )
 }
 
 /// One entry of a biome's spawn pool: vanilla, or an embedder's.
 #[derive(Clone, Copy)]
 pub enum SpawnEntry {
     Vanilla(&'static Spawner, &'static EntityType),
-    Embedder(&'static EmbedderSpawn),
+    Embedder(EmbedderSpawn),
 }
 
 impl SpawnEntry {
@@ -138,7 +132,7 @@ impl SpawnEntry {
     const fn location(self) -> &'static SpawnLocation {
         match self {
             Self::Vanilla(_, entity_type) => &entity_type.spawn_restriction.location,
-            Self::Embedder(spawn) => &spawn.location,
+            Self::Embedder(spawn) => spawn.location,
         }
     }
 
@@ -149,7 +143,7 @@ impl SpawnEntry {
             }
             Self::Embedder(spawn) => EMBEDDER_SPAWNS
                 .get()
-                .and_then(|spawns| (spawns.create)(world, spawn, position)),
+                .and_then(|spawns| (spawns.create)(world, &spawn, position)),
         }
     }
 
@@ -164,7 +158,7 @@ impl SpawnEntry {
         if let Self::Embedder(spawn) = self
             && let Some(hooks) = EMBEDDER_SPAWNS.get()
         {
-            *claimed |= (hooks.spawned)(world, spawn, entity, reason, group, *claimed);
+            *claimed |= (hooks.spawned)(world, &spawn, entity, reason, group, *claimed);
         }
     }
 
@@ -185,7 +179,7 @@ impl SpawnEntry {
                     || check_spawn_rules(spawn.carrier, world, pos, is_thundering, reason))
                     && EMBEDDER_SPAWNS
                         .get()
-                        .is_some_and(|spawns| (spawns.check)(world, spawn, pos, reason))
+                        .is_some_and(|spawns| (spawns.check)(world, &spawn, pos, reason))
             }
         }
     }
@@ -266,10 +260,7 @@ pub fn spawn_pending_generation(world: &Arc<World>) {
 }
 
 /// Vanilla `WeightedRandomList.getRandom` over the biome's entries and the embedder's.
-fn choose_weighted(
-    vanilla: &'static [Spawner],
-    embedder: &'static [EmbedderSpawn],
-) -> Option<SpawnEntry> {
+fn choose_weighted(vanilla: &'static [Spawner], embedder: &[EmbedderSpawn]) -> Option<SpawnEntry> {
     let entries = vanilla
         .iter()
         .filter_map(|spawner| {
@@ -279,15 +270,15 @@ fn choose_weighted(
                 .unwrap_or(spawner.r#type);
             EntityType::from_name(name).map(|entity_type| SpawnEntry::Vanilla(spawner, entity_type))
         })
-        .chain(embedder.iter().map(SpawnEntry::Embedder))
+        .chain(embedder.iter().copied().map(SpawnEntry::Embedder))
         .filter(|entry| entry.weight() > 0);
-    let total: i32 = entries.clone().map(SpawnEntry::weight).sum();
+    let total: i64 = entries.clone().map(|entry| i64::from(entry.weight())).sum();
     if total <= 0 {
         return None;
     }
     let mut roll = rng().random_range(0..total);
     for entry in entries {
-        roll -= entry.weight();
+        roll -= i64::from(entry.weight());
         if roll < 0 {
             return Some(entry);
         }
@@ -878,7 +869,7 @@ pub fn spawn_mobs_for_chunk_generation(
     let zo = chunk_z << 4;
 
     while rand::random::<f32>() < biome.creature_spawn_probability {
-        let Some(entry) = choose_weighted(creatures, embedder) else {
+        let Some(entry) = choose_weighted(creatures, &embedder) else {
             return;
         };
 
@@ -1236,7 +1227,7 @@ pub fn choose_spawn_entry(
     {
         None
     } else {
-        choose_weighted(pool(biome, category), embedder_entries(biome, category))
+        choose_weighted(pool(biome, category), &embedder_entries(biome, category))
     }
 }
 
@@ -1293,7 +1284,7 @@ pub fn is_valid_spawn_position_for_entry(
         SpawnEntry::Embedder(spawn) => {
             embedder_entries(world.level.get_rough_biome(block_pos), category)
                 .iter()
-                .any(|other| other.id == spawn.id)
+                .any(|other| other.id == spawn.id && other.index == spawn.index && other.weight > 0)
         }
     };
     if !in_pool {
