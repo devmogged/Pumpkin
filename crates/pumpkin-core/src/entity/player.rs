@@ -4385,6 +4385,7 @@ impl Player {
                 stats_guard
                     .stats
                     .iter()
+                    .filter(|&((category, stat), _)| statistics::visible_to_java(*category, *stat))
                     .map(|((category, stat), value)| Statistic {
                         category_id: VarInt(*category),
                         statistic_id: VarInt(*stat),
