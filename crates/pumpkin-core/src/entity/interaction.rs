@@ -49,6 +49,7 @@ pub struct InteractionEntity {
     behavior: OnceLock<Arc<dyn InteractionBehavior>>,
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
+    rider_input: Mutex<Option<(i32, i64, i32)>>,
 }
 
 /// Optional server-side behavior for an interaction entity. The vanilla
@@ -78,6 +79,29 @@ impl InteractionEntity {
             behavior: OnceLock::new(),
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
+            rider_input: Mutex::new(None),
+        })
+    }
+
+    /// Store transient input for a particular rider; never persisted.
+    pub fn set_rider_input(&self, rider: i32, keys: i32) {
+        let tick = self.entity.world.load().get_world_age();
+        *self
+            .rider_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((rider, tick, keys));
+    }
+
+    /// Input is usable in the submission tick and the next tick, allowing
+    /// either entity tick order without continuing an abandoned command.
+    pub fn rider_input(&self, rider: i32) -> Option<i32> {
+        let now = self.entity.world.load().get_world_age();
+        let frame = *self
+            .rider_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        frame.and_then(|(id, tick, keys)| {
+            (id == rider && now >= tick && now.saturating_sub(tick) <= 1).then_some(keys)
         })
     }
 
