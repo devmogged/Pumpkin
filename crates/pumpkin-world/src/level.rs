@@ -1435,7 +1435,7 @@ mod tests {
             panic!("block chunk was not persisted");
         };
         assert_eq!(
-            saved_block.get_block_absolute_y(0, 64, 0),
+            saved_block.section.get_block_absolute_y(0, 64, 0),
             Some(Block::STONE.default_state.id)
         );
         let saved = reopened.get_entity_chunk(pos).await;
