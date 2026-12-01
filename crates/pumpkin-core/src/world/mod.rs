@@ -5577,6 +5577,110 @@ impl World {
         })
     }
 
+    /// Read a dormant root record without activating or generating entities.
+    /// The startup caller excludes ticks and player admission.
+    pub async fn dormant_entity_record(&self, id: Uuid) -> Result<Option<NbtCompound>, String> {
+        let (live, dormant) = self
+            .entity_uuid_locations(id)
+            .ok_or_else(|| "unknown entity identity".to_owned())?;
+        if !live.is_empty() || dormant.len() > 1 {
+            return Err("ambiguous or live entity identity".into());
+        }
+        let Some(&pos) = dormant.first() else {
+            return Ok(None);
+        };
+        let chunk = self
+            .level
+            .get_entity_chunk_checked(pos)
+            .await
+            .map_err(|err| err.to_string())?;
+        if chunk.live.load(Ordering::Acquire) {
+            return Err("entity chunk already active".into());
+        }
+        let data = chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut matching = data
+            .iter()
+            .filter(|record| record.get_uuid("UUID") == Some(id));
+        let result = matching
+            .next()
+            .cloned()
+            .ok_or_else(|| "identity is not a root entity".to_owned())?;
+        if matching.next().is_some() {
+            return Err("duplicate root identity".into());
+        }
+        Ok(Some(result))
+    }
+
+    /// Apply a startup journal edit to a dormant chunk. Never overwrite a
+    /// different image, instantiate an entity, or manufacture a missing
+    /// identity when the index is incomplete.
+    pub async fn replace_dormant_entity_record(
+        &self,
+        id: Uuid,
+        before: Option<&NbtCompound>,
+        after: Option<&NbtCompound>,
+    ) -> Result<(), String> {
+        let _gate = self.entity_checkpoint_gate.lock().await;
+        if self.dormant_entity_record(id).await?.as_ref() != before {
+            return Err("stale entity record".into());
+        }
+        let (_, locations) = self
+            .entity_uuid_locations(id)
+            .ok_or_else(|| "unknown entity identity".to_owned())?;
+        let pos = if let Some(pos) = locations.first() {
+            *pos
+        } else {
+            let record = after.ok_or_else(|| "missing replacement".to_owned())?;
+            entity_record_chunk(record).ok_or_else(|| "invalid entity position".to_owned())?
+        };
+        if let Some(after) = after {
+            if after.get_uuid("UUID") != Some(id)
+                || entity_record_chunk(after) != Some(pos)
+                || after
+                    .get_list("Passengers")
+                    .is_some_and(|list| !list.is_empty())
+            {
+                return Err("invalid replacement identity or chunk".into());
+            }
+        }
+        if before.is_some_and(|record| {
+            record
+                .get_list("Passengers")
+                .is_some_and(|list| !list.is_empty())
+        }) {
+            return Err("passenger trees require a separate transfer".into());
+        }
+        let chunk = self
+            .level
+            .get_entity_chunk_checked(pos)
+            .await
+            .map_err(|err| err.to_string())?;
+        if chunk.live.load(Ordering::Acquire) {
+            return Err("entity chunk already active".into());
+        }
+        {
+            let mut data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            replace_root_record(&mut data, id, before, after)?;
+            chunk.mark_dirty(true);
+        }
+        self.level
+            .write_entity_chunk_durable(pos, chunk.clone())
+            .await
+            .map_err(|err| err.to_string())?;
+        let data = chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.level.replace_dormant_entity_uuids(pos, &data);
+        Ok(())
+    }
+
     /// Gets a list of players whose location equals the given position in the world.
     ///
     /// It iterates through the players in the world and checks their location. If the player's location matches the
@@ -9767,6 +9871,44 @@ impl Drop for DurableEntityTicket<'_> {
 
 /// Live snapshots replace old records except for fenced publications.
 /// Dormant records remain authoritative and are only replaced by UUID.
+fn entity_record_chunk(record: &NbtCompound) -> Option<Vector2<i32>> {
+    let pos = record.get_list("Pos")?;
+    if pos.len() != 3 {
+        return None;
+    }
+    let coord = |index: usize| {
+        let value = pos.get(index)?.extract_double()?.floor();
+        (value.is_finite() && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX))
+            .then_some((value as i32) >> 4)
+    };
+    Some(Vector2::new(coord(0)?, coord(2)?))
+}
+
+fn replace_root_record(
+    records: &mut Vec<NbtCompound>,
+    id: Uuid,
+    before: Option<&NbtCompound>,
+    after: Option<&NbtCompound>,
+) -> Result<(), String> {
+    let mut matching = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| record.get_uuid("UUID") == Some(id));
+    let existing = matching.next();
+    if matching.next().is_some() || existing.map(|(_, record)| record) != before {
+        return Err("stale or duplicate entity record".into());
+    }
+    match (existing.map(|(index, _)| index), after) {
+        (Some(index), Some(after)) => records[index] = after.clone(),
+        (Some(index), None) => {
+            records.remove(index);
+        }
+        (None, Some(after)) => records.push(after.clone()),
+        (None, None) => {}
+    }
+    Ok(())
+}
+
 fn merge_entity_records(data: &mut Vec<NbtCompound>, live: bool, fresh: Vec<NbtCompound>) {
     if live {
         // Fenced records have not joined the live set yet.
