@@ -10,6 +10,7 @@ use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_util::math::boundingbox::BoundingBox;
 
 /// Vanilla `EntityReference`: an entity known by UUID, found in any dimension.
 #[derive(Default)]
@@ -183,11 +184,17 @@ impl ProjectileOwner {
             .load()
             .expand_towards(velocity.x, velocity.y, velocity.z)
             .expand_all(1.0);
+        Self::outside_owner_collision_box(&area, owner)
+    }
+
+    /// Owner clearance for a mod-controlled projectile with its own swept bounds.
+    #[must_use]
+    pub fn outside_owner_collision_box(area: &BoundingBox, owner: &dyn EntityBase) -> bool {
         let root = owner.get_entity().get_root_vehicle();
         !Self::any_self_or_passenger(root.as_deref().unwrap_or(owner), &|entity| {
             !entity.is_spectator()
                 && entity.can_hit()
-                && entity.get_entity().bounding_box.load().intersects(&area)
+                && entity.get_entity().bounding_box.load().intersects(area)
         })
     }
 

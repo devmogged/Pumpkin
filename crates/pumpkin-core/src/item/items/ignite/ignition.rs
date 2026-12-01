@@ -1,14 +1,90 @@
 use crate::block::blocks::fire::FireBlockBase;
 use crate::block::blocks::fire::fire::FireBlock;
 use crate::world::World;
+use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockStateId, tag};
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::world::BlockFlags;
+use rand::RngExt;
 use std::sync::Arc;
 
 pub struct Ignition;
 
 impl Ignition {
+    /// Lights a fixture or places native fire at exactly this loaded position.
+    /// Does not consume an item or invent a player for non-player ignition.
+    pub fn ignite_at(world: &Arc<World>, pos: BlockPos, volume: f32) -> bool {
+        if !volume.is_finite() || !(0.0..=4.0).contains(&volume) {
+            return false;
+        }
+        let Some(expected) = world.get_block_state_id_if_loaded(&pos) else {
+            return false;
+        };
+        let block = Block::from_state_id(expected);
+        let old = pumpkin_data::BlockState::from_id(expected);
+        let fixture = can_be_lit(block, expected);
+        let state = if let Some(state) = fixture {
+            state
+        } else if old.is_air() && FireBlockBase::can_place_at(world, &pos) {
+            let fire = FireBlockBase::get_fire_type(world, &pos);
+            FireBlock.get_state_for_position(world, &fire, &pos)
+        } else if !old.is_air()
+            && old.replaceable()
+            && !old.has_block_entity()
+            && block != &Block::FIRE
+            && block != &Block::SOUL_FIRE
+            && block != &Block::NETHER_PORTAL
+            && pumpkin_data::fluid::Fluid::fluid_state_of(expected)
+                .1
+                .is_empty
+            && world
+                .get_block_state(&pos.down())
+                .is_side_solid(pumpkin_data::BlockDirection::Up)
+        {
+            Block::FIRE.default_state.id
+        } else {
+            return false;
+        };
+        if let Some(server) = world.server.upgrade() {
+            let event = crate::plugin::api::events::block::block_ignite::BlockIgniteEvent::new(
+                pos,
+                &Block::FIRE,
+                None,
+            );
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
+        }
+        if world
+            .set_block_state_if(&pos, state, BlockFlags::NOTIFY_ALL, |current| {
+                current == expected && current != state
+            })
+            .is_none()
+        {
+            return false;
+        }
+        world.play_sound_fine(
+            Sound::ItemFlintandsteelUse,
+            SoundCategory::Blocks,
+            &pos.to_centered_f64(),
+            volume,
+            rand::rng().random::<f32>().mul_add(0.4, 0.8),
+        );
+        let event = if fixture.is_some() {
+            GameEvent::BlockChange
+        } else {
+            GameEvent::BlockPlace
+        };
+        world.emit_game_event(event.name(), pos.to_f64());
+        true
+    }
+
     /// Lights `block` at `location` itself if it can be lit (campfires, candles, candle
     /// cakes), otherwise places a fire block at `fire_pos`.
     pub fn ignite_block<F>(
