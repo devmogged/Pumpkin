@@ -311,16 +311,23 @@ impl BlockState {
         &self,
         pos: &BlockPos,
     ) -> impl Iterator<Item = BoundingBox> + '_ {
-        let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
-        let base_shapes = self
-            .shapes(self.outline_shapes)
-            .map(move |shape| shape.shift(offset));
+        let base_shapes = self.get_block_selection_shapes_at(pos);
 
         let water_shape = self
             .is_waterlogged()
             .then(|| BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.875, 1.0)));
 
         base_shapes.chain(water_shape)
+    }
+
+    /// The block's outline alone (vanilla ClipContext.Block.OUTLINE), without fluid shapes.
+    pub fn get_block_selection_shapes_at(
+        &self,
+        pos: &BlockPos,
+    ) -> impl Iterator<Item = BoundingBox> + '_ {
+        let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
+        self.shapes(self.outline_shapes)
+            .map(move |shape| shape.shift(offset))
     }
 
     #[must_use]
