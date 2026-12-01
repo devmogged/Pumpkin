@@ -7027,6 +7027,15 @@ impl World {
         }
     }
 
+    /// Read the seeded block-position biome without loading chunks or using a fallback.
+    #[must_use]
+    pub fn get_biome_if_loaded(&self, position: &BlockPos) -> Option<&'static Biome> {
+        if !self.is_in_build_limit(*position) {
+            return None;
+        }
+        self.level.get_biome_if_loaded(position)
+    }
+
     pub fn schedule_block_tick(
         &self,
         block: &Block,

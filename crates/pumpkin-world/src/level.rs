@@ -1174,6 +1174,35 @@ impl Level {
         Biome::from_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
     }
 
+    /// Resolve the same seeded quart cell as vanilla's block-position biome lookup.
+    /// No chunks are loaded and missing palette entries are not replaced by defaults.
+    #[must_use]
+    pub fn get_biome_if_loaded(&self, position: &BlockPos) -> Option<&'static Biome> {
+        if !self.loaded_chunks.contains_key(&position.chunk_position()) {
+            return None;
+        }
+        let generator = self.world_gen.load();
+        let dimension = generator.dimension();
+        let quart = crate::generation::biome::get_biome_blend(
+            dimension.min_y,
+            dimension.height,
+            generator.biome_mixer_seed(),
+            position.0.x,
+            position.0.y,
+            position.0.z,
+        );
+        let sample = BlockPos::new(quart.x << 2, quart.y << 2, quart.z << 2);
+        let (chunk_pos, relative) = sample.chunk_and_chunk_relative_position();
+        let id = self.read_chunk_sync(&chunk_pos, |chunk| {
+            chunk.section.get_rough_biome_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+            )
+        })??;
+        Biome::from_id(id)
+    }
+
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {
         self.loaded_entity_chunks
             .get(pos)

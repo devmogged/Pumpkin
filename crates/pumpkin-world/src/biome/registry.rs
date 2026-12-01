@@ -48,6 +48,7 @@ pub fn build_biome(
         id,
         registry_id: Box::leak(name.to_owned().into_boxed_str()),
         be_network_id: base.unwrap_or(&Biome::PLAINS).be_network_id,
+        water_color: biome.effects.water_color,
         weather: Weather::new(
             biome.has_precipitation,
             biome.temperature,
@@ -107,6 +108,27 @@ pub fn build_biome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn datapack_biome_preserves_water_color() {
+        for color in [serde_json::json!("#123abc"), serde_json::json!(0x123abc)] {
+            let biome = build_biome(
+                250,
+                "fixture:colored_water",
+                serde_json::json!({
+                    "has_precipitation": false,
+                    "temperature": 0.5,
+                    "downfall": 0.0,
+                    "features": [],
+                    "effects": {"water_color": color},
+                }),
+                CarverConfig::from_name,
+                PlacedFeature::from_name,
+            )
+            .unwrap();
+            assert_eq!(biome.water_color, Some(0x123abc));
+        }
+    }
 
     #[test]
     fn datapack_biome_preserves_placed_features_by_step() {
