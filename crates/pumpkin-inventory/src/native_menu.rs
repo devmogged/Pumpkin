@@ -51,6 +51,49 @@ impl MenuInventory {
     pub const fn size(&self) -> usize {
         self.size
     }
+
+    /// Replace one slot only after the caller commits its backing record.
+    /// The callback must not reenter this inventory or open a screen.
+    pub fn mutate_slot(
+        &self,
+        slot: usize,
+        mutate: impl FnOnce(&[ItemStack]) -> Option<ItemStack>,
+    ) -> bool {
+        let mut stacks = self.stacks.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot >= stacks.len() {
+            return false;
+        }
+        let Some(replacement) = mutate(&stacks) else {
+            return false;
+        };
+        stacks[slot] = replacement;
+        true
+    }
+}
+
+#[cfg(test)]
+mod mutation_tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn external_slot_mutation_rolls_back_on_rejection() {
+        let inventory = MenuInventory::new(vec![ItemStack::new(1, &Item::STONE); 9]).unwrap();
+        assert!(!inventory.mutate_slot(4, |slots| {
+            assert_eq!(slots[4].item_count, 1);
+            None
+        }));
+        assert!(inventory.mutate_slot(4, |slots| {
+            assert_eq!(slots[4].item_count, 1);
+            Some(ItemStack::EMPTY.clone())
+        }));
+        assert!(!inventory.mutate_slot(9, |_| panic!("out of bounds")));
+        assert!(inventory.mutate_slot(4, |slots| {
+            assert!(slots[4].is_empty());
+            assert_eq!(slots[3].item_count, 1);
+            Some(ItemStack::new(1, &Item::STONE))
+        }));
+    }
 }
 
 struct MenuSlot {
@@ -435,6 +478,13 @@ impl ScreenHandler for NativeMenu {
     fn send_content_updates(&mut self) {
         self.refresh();
         self.inner.send_content_updates();
+    }
+
+    fn sync_state(&mut self) {
+        // The live inventory may change between constructing this view and
+        // attaching the player's initial sync handler.
+        self.refresh();
+        self.inner.sync_state();
     }
 
     fn set_selected_bundle_item_index(&mut self, slot_index: i32, selected_item_index: i32) {
