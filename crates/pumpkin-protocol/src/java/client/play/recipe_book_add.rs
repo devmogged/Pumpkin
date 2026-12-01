@@ -1008,6 +1008,7 @@ fn write_dynamic_crafting_entry(
                 crafting_table,
                 &crate::codec::recipe::OwnedCraftingRecipe::Shapeless {
                     recipe_id: None,
+                    exclusions: Vec::new(),
                     category: category.clone(),
                     group: None,
                     ingredients: vec![target.clone(), dye.clone()],
