@@ -2219,9 +2219,16 @@ impl LivingEntity {
 
         if client_controlled {
             self.entity.velocity.store(Vector3::default());
-        } else if effective_ai && !caller.get_mob().is_some_and(|mob| mob.travel(caller)) {
-            // A mob with its own travel, e.g. the allay, replaces the default one
-            self.travel(caller);
+        } else if effective_ai {
+            if let Some(input) =
+                crate::entity::mob::embedded_mob_travel(caller, self.movement_input.load())
+            {
+                self.movement_input.store(input);
+                self.travel(caller);
+            } else if !caller.get_mob().is_some_and(|mob| mob.travel(caller)) {
+                // A mob with its own travel, e.g. the allay, replaces the default one.
+                self.travel(caller);
+            }
         }
 
         let suffocating = self.entity.tick_block_collisions(caller);

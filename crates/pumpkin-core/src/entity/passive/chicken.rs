@@ -364,18 +364,26 @@ impl Mob for ChickenEntity {
     fn mob_ai_step(&self) {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
-        let on_ground = entity.on_ground.load(Ordering::Relaxed);
-        let flap_change: f32 = if on_ground { -1.0 } else { 4.0 };
-        self.flap_speed.store(
-            flap_change
-                .mul_add(0.3, self.flap_speed.load())
-                .clamp(0.0, 1.0),
-        );
-        let velocity = entity.velocity.load();
-        if !entity.on_ground.load(Ordering::Relaxed) && velocity.y < 0.0 {
-            entity.set_velocity(velocity.multiply(1.0, 0.6, 1.0));
+        if !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::FLUTTER)
+        {
+            let on_ground = entity.on_ground.load(Ordering::Relaxed);
+            let flap_change: f32 = if on_ground { -1.0 } else { 4.0 };
+            self.flap_speed.store(
+                flap_change
+                    .mul_add(0.3, self.flap_speed.load())
+                    .clamp(0.0, 1.0),
+            );
+            let velocity = entity.velocity.load();
+            if !on_ground && velocity.y < 0.0 {
+                entity.set_velocity(velocity.multiply(1.0, 0.6, 1.0));
+            }
         }
-        if entity.is_alive()
+        if !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::EGG_LAYING)
+            && entity.is_alive()
             && !living.is_dead_or_dying()
             && !self.is_baby()
             && !self.is_chicken_jockey()

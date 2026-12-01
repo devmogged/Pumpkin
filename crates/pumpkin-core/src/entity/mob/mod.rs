@@ -56,6 +56,39 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use uuid::Uuid;
 
+/// Independent carrier overrides installed by the content embedder.
+pub mod carrier_behavior {
+    pub const EGG_LAYING: u8 = 1;
+    pub const FLUTTER: u8 = 2;
+    pub const CURL: u8 = 4;
+    pub const TICK: u8 = 8;
+    pub const TRAVEL: u8 = 16;
+}
+
+pub type EmbeddedMobTick = fn(&dyn EntityBase);
+pub type EmbeddedMobTravel = fn(&dyn EntityBase, Vector3<f64>) -> Option<Vector3<f64>>;
+static EMBEDDED_MOB_TICK: std::sync::OnceLock<EmbeddedMobTick> = std::sync::OnceLock::new();
+static EMBEDDED_MOB_TRAVEL: std::sync::OnceLock<EmbeddedMobTravel> = std::sync::OnceLock::new();
+
+pub fn install_embedded_mob_tick(callback: EmbeddedMobTick) -> bool {
+    EMBEDDED_MOB_TICK.set(callback).is_ok()
+}
+
+pub fn install_embedded_mob_travel(callback: EmbeddedMobTravel) -> bool {
+    EMBEDDED_MOB_TRAVEL.set(callback).is_ok()
+}
+
+pub(crate) fn embedded_mob_travel(
+    caller: &dyn EntityBase,
+    input: Vector3<f64>,
+) -> Option<Vector3<f64>> {
+    let mob = caller.get_mob()?.get_mob_entity();
+    if !mob.carrier_behavior_disabled(carrier_behavior::TRAVEL) {
+        return None;
+    }
+    EMBEDDED_MOB_TRAVEL.get()?(caller, input)
+}
+
 pub mod bat;
 pub mod blaze;
 pub mod breeze;
@@ -166,6 +199,7 @@ pub struct MobEntity {
     pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
     mob_flags: AtomicU8,
+    carrier_overrides: AtomicU8,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
 const DEFAULT_ATTACK_REACH: f64 = 0.828_285_648_512_600_4;
@@ -326,7 +360,17 @@ impl MobEntity {
             pending_riders: std::sync::Mutex::new(Vec::new()),
             pending_vehicle: std::sync::Mutex::new(None),
             mob_flags: AtomicU8::new(0),
+            carrier_overrides: AtomicU8::new(0),
         }
+    }
+
+    /// Configure transient carrier overrides when a managed mob joins the world.
+    pub fn set_carrier_overrides(&self, flags: u8) {
+        self.carrier_overrides.store(flags, Relaxed);
+    }
+
+    pub fn carrier_behavior_disabled(&self, flag: u8) -> bool {
+        self.carrier_overrides.load(Relaxed) & flag != 0
     }
 
     pub fn set_home_to(&self, center: BlockPos, radius: i32) {
@@ -1482,7 +1526,8 @@ impl MobEntity {
         let living = &self.living_entity;
         let entity = &living.entity;
         // Effects, enchanted boots and attachments can act outside the audited movement path.
-        if !mob.has_audited_tick()
+        if self.carrier_behavior_disabled(carrier_behavior::TICK | carrier_behavior::TRAVEL)
+            || !mob.has_audited_tick()
             || !living
                 .active_effects
                 .lock()
@@ -3061,7 +3106,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn is_flapping(&self) -> bool {
-        self.mob_is_flapping()
+        !self
+            .get_mob_entity()
+            .carrier_behavior_disabled(carrier_behavior::FLUTTER)
+            && self.mob_is_flapping()
     }
 
     fn on_flap(&self) {
@@ -3222,6 +3270,13 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
         mob_entity.living_entity.tick(caller, server);
         self.post_tick();
+        if mob_entity.carrier_behavior_disabled(carrier_behavior::TICK)
+            && mob_entity.living_entity.entity.is_alive()
+            && !mob_entity.living_entity.entity.is_removed()
+            && let Some(callback) = EMBEDDED_MOB_TICK.get()
+        {
+            callback(caller);
+        }
         if mob_entity.living_entity.entity.tick_count.load(Relaxed)
             % MobEntity::CONTROL_FLAGS_UPDATE_INTERVAL
             == 0

@@ -154,6 +154,13 @@ impl ArmadilloEntity {
     }
 
     pub fn switch_to_state(&self, state: ArmadilloState) {
+        if state != ArmadilloState::Idle
+            && self
+                .mob_entity
+                .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+        {
+            return;
+        }
         self.state.store(state.id(), Ordering::Relaxed);
         self.in_state_ticks.store(0, Ordering::Relaxed);
         let entity = self.get_entity();
@@ -186,7 +193,10 @@ impl ArmadilloEntity {
     #[must_use]
     pub fn can_stay_rolled_up_while(&self, panicking: bool) -> bool {
         let entity = self.get_entity();
-        !panicking
+        !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+            && !panicking
             && !entity.is_in_liquid()
             && !entity.is_leashed()
             && !entity.has_vehicle()
@@ -210,7 +220,11 @@ impl ArmadilloEntity {
     }
 
     pub fn roll_up(&self) {
-        if self.is_scared() {
+        if self.is_scared()
+            || self
+                .mob_entity
+                .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+        {
             return;
         }
         self.mob_entity.stop_in_place();
@@ -458,6 +472,13 @@ impl Mob for ArmadilloEntity {
 
     /// The tail of vanilla `tick()`, after the look control has run.
     fn post_tick(&self) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+            && self.get_state() != ArmadilloState::Idle
+        {
+            self.switch_to_state(ArmadilloState::Idle);
+        }
         if self.is_scared() {
             // `get_max_head_rotation` is 0 while scared, so the head stays on the body.
             let entity = self.get_entity();
