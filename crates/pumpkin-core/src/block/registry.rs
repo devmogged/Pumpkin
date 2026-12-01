@@ -496,6 +496,9 @@ pub enum BlockActionResult {
     SuccessServer,
     /// Block other actions from being executed | Same as CONSUME in vanilla
     Consume,
+    /// The action committed the live hand slot itself; the caller must not
+    /// write its staged hand copy back or try another item action.
+    ConsumeWithHandCommit,
     /// Allow other actions from being executed, but indicate it failed | Same as FAIL in vanilla
     Fail,
     /// Allow other actions from being executed | Same as PASS in vanilla
@@ -507,7 +510,10 @@ pub enum BlockActionResult {
 impl BlockActionResult {
     #[must_use]
     pub const fn consumes_action(&self) -> bool {
-        matches!(self, Self::Consume | Self::Success | Self::SuccessServer)
+        matches!(
+            self,
+            Self::Consume | Self::ConsumeWithHandCommit | Self::Success | Self::SuccessServer
+        )
     }
 }
 
