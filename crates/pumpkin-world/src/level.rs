@@ -84,6 +84,9 @@ pub struct Level {
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) before_chunk_unload: Arc<OnceLock<Box<BeforeChunkUnload>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
+    // Ordinary loading can fall back to an empty chunk after an I/O error.
+    // That fallback is not authoritative enough for durable publication.
+    failed_entity_reads: dashmap::DashSet<Vector2<i32>, FxBuildHasher>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
@@ -330,6 +333,7 @@ impl Level {
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             before_chunk_unload: Arc::new(OnceLock::new()),
             loaded_entity_chunks: Arc::default(),
+            failed_entity_reads: dashmap::DashSet::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::new(DashMap::new()),
@@ -849,8 +853,17 @@ impl Level {
 
         match rx.recv().await {
             Some(LoadedData::Loaded(chunk)) => Ok((chunk, false)),
-            Some(LoadedData::Error((_, err))) => Err(err),
-            _ => Err(ChunkReadingError::ChunkNotExist),
+            Some(LoadedData::Missing(_)) => Err(ChunkReadingError::ChunkNotExist),
+            Some(LoadedData::Error((_, err))) => {
+                self.failed_entity_reads.insert(pos);
+                Err(err)
+            }
+            None => {
+                self.failed_entity_reads.insert(pos);
+                Err(ChunkReadingError::IoError(std::io::Error::other(
+                    "entity chunk read ended without a result",
+                )))
+            }
         }
     }
 
@@ -894,6 +907,10 @@ impl Level {
                         .await;
 
                     while let Some(data) = rx.recv().await {
+                        if let LoadedData::Error((pos, error)) = &data {
+                            level.failed_entity_reads.insert(*pos);
+                            warn!("Failed to load entity chunk {},{}: {error}", pos.x, pos.y);
+                        }
                         match data {
                             LoadedData::Loaded(chunk) => {
                                 let pos = Vector2::new(chunk.x, chunk.z);
@@ -976,6 +993,11 @@ impl Level {
         &self,
         pos: Vector2<i32>,
     ) -> Result<SyncEntityChunk, ChunkReadingError> {
+        if self.failed_entity_reads.contains(&pos) {
+            return Err(ChunkReadingError::IoError(std::io::Error::other(
+                "entity chunk has a prior failed read; durable publication requires an authoritative record",
+            )));
+        }
         if let Some(chunk) = self.get_entity_chunk_sync(&pos) {
             return Ok(chunk);
         }
@@ -990,7 +1012,13 @@ impl Level {
             }),
             Err(error) => return Err(error),
         };
-        Ok(self.cache_entity_chunk(pos, chunk))
+        let chunk = self.cache_entity_chunk(pos, chunk);
+        if self.failed_entity_reads.contains(&pos) {
+            return Err(ChunkReadingError::IoError(std::io::Error::other(
+                "entity chunk read failed during concurrent loading",
+            )));
+        }
+        Ok(chunk)
     }
 
     pub fn get_block_state(&self, position: &BlockPos) -> BlockStateId {
@@ -1070,6 +1098,11 @@ impl Level {
         pos: Vector2<i32>,
         chunk: SyncEntityChunk,
     ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if self.failed_entity_reads.contains(&pos) {
+            return Err(crate::chunk::ChunkWritingError::IoError(
+                std::io::Error::other("cannot publish into an entity chunk with a failed read"),
+            ));
+        }
         self.entity_saver
             .save_chunk_durable(&self.level_folder, pos, chunk)
             .await
@@ -1258,6 +1291,34 @@ mod tests {
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn durable_publication_rejects_a_cached_failed_read_fallback() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(0, 0);
+        std::fs::create_dir_all(&level.level_folder.entities_folder).unwrap();
+        std::fs::write(
+            level.level_folder.entities_folder.join("r.0.0.pump"),
+            b"invalid region",
+        )
+        .unwrap();
+        let fallback = level.get_entity_chunk(pos).await;
+        assert!(fallback.data.lock().unwrap().is_empty());
+        assert!(level.get_entity_chunk_checked(pos).await.is_err());
+        assert!(
+            level
+                .write_entity_chunk_durable(pos, fallback)
+                .await
+                .is_err()
+        );
+        level.shutdown().await;
     }
 
     #[tokio::test]
