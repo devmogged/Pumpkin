@@ -29,7 +29,8 @@ fn get_recipe_id(recipe: &DynamicRecipe) -> String {
         || match recipe {
             DynamicRecipe::Crafting(
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped { result, .. }
-                | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. },
+                | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless { result, .. }
+                | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Dye { result, .. },
             ) => result.item_id.clone(),
             _ => String::new(),
         },

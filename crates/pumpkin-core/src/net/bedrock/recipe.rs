@@ -260,6 +260,9 @@ fn append_dynamic_crafting_recipe(
                 *network_id += 1;
             }
         }
+        // A static Bedrock recipe cannot represent arbitrary dye mixtures and
+        // component-preserving output; the authoritative matcher still handles it.
+        OwnedCraftingRecipe::Dye { .. } => {}
         OwnedCraftingRecipe::Shapeless {
             recipe_id,
             ingredients,

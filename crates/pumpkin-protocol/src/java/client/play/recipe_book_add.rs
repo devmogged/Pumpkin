@@ -699,7 +699,8 @@ impl CRecipeBookAdd<'_> {
                             group.as_deref().map(Cow::Borrowed),
                             entry_flags(self.replace, *show_notification, highlight),
                         ),
-                        crate::codec::recipe::OwnedCraftingRecipe::Shapeless { group, .. } => (
+                        crate::codec::recipe::OwnedCraftingRecipe::Dye { group, .. }
+                        | crate::codec::recipe::OwnedCraftingRecipe::Shapeless { group, .. } => (
                             group.as_deref().map(Cow::Borrowed),
                             entry_flags(self.replace, true, highlight),
                         ),
@@ -988,6 +989,31 @@ fn write_dynamic_crafting_entry(
                 write_dynamic_ingredient_holderset(write, ing, version)?;
             }
             write.write_u8(flags)?;
+        }
+        crate::codec::recipe::OwnedCraftingRecipe::Dye {
+            category,
+            target,
+            dye,
+            result,
+            ..
+        } => {
+            // The recipe book shows a minimum two-slot example; actual assembly
+            // remains dynamic and preserves the target's components.
+            write_dynamic_crafting_entry(
+                write,
+                display_id,
+                version,
+                group_id,
+                flags,
+                crafting_table,
+                &crate::codec::recipe::OwnedCraftingRecipe::Shapeless {
+                    recipe_id: None,
+                    category: category.clone(),
+                    group: None,
+                    ingredients: vec![target.clone(), dye.clone()],
+                    result: result.clone(),
+                },
+            )?;
         }
         crate::codec::recipe::OwnedCraftingRecipe::Shapeless {
             category,
