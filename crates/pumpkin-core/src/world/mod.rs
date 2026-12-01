@@ -32,6 +32,7 @@ pub mod entity_islands;
 pub mod explosion;
 pub mod game_event;
 pub mod generation_cache;
+pub mod loaded_volume;
 pub mod loot;
 pub mod map;
 mod neighbor_updater;
