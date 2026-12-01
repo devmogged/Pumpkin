@@ -82,6 +82,11 @@ impl MerchantScreenHandler {
         self.send_content_updates();
     }
 
+    #[must_use]
+    pub const fn has_active_offer(&self) -> bool {
+        self.active_offer.is_some()
+    }
+
     fn try_move_items(&mut self, index: usize) {
         let Some(offer) = self.offers.get(index) else {
             return;
