@@ -1,7 +1,8 @@
 use std::{
     any::Any,
+    collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -34,6 +35,59 @@ use rand::RngExt;
 #[pumpkin_block("minecraft:composter")]
 pub struct ComposterBlock;
 
+static REGISTERED_CHANCES: LazyLock<RwLock<HashMap<String, f32>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Install a custom item's exact server-side compost chance without modifying its wire components.
+pub fn register_compostability(item: String, chance: f32) {
+    if chance.is_finite() && (0.0..=1.0).contains(&chance) {
+        REGISTERED_CHANCES
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(item, chance);
+    }
+}
+
+fn compost_chance(stack: &ItemStack) -> Option<f32> {
+    if stack.is_empty() {
+        return None;
+    }
+    REGISTERED_CHANCES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(stack.item.registry_key)
+        .copied()
+        .or_else(|| {
+            stack
+                .get_data_component::<CompostableImpl>()
+                .map(|c| c.chance)
+        })
+}
+
+#[cfg(test)]
+mod registered_chance_tests {
+    use super::*;
+
+    #[test]
+    fn exact_chance_preserves_vanilla_fallback() {
+        static CUSTOM: Item = Item {
+            id: u16::MAX,
+            registry_key: "test:compostable",
+            crafting_remainder: None,
+            components: &[],
+        };
+        let stack = ItemStack::new(1, &CUSTOM);
+        assert_eq!(compost_chance(&stack), None);
+        register_compostability(CUSTOM.registry_key.to_owned(), 0.9);
+        assert_eq!(compost_chance(&stack), Some(0.9));
+        register_compostability(CUSTOM.registry_key.to_owned(), f32::NAN);
+        assert_eq!(compost_chance(&stack), Some(0.9));
+        let seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
+        assert_eq!(compost_chance(&seeds), Some(0.3));
+        assert_eq!(compost_chance(&ItemStack::EMPTY), None);
+    }
+}
+
 impl BlockBehaviour for ComposterBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         if ComposterLikeProperties::from_state_id(args.state_id).level == 7 {
@@ -58,7 +112,7 @@ impl BlockBehaviour for ComposterBlock {
         let level = ComposterLikeProperties::from_state_id(state_id).level;
 
         let item_stack = &mut *args.item_stack;
-        if item_stack.get_data_component::<CompostableImpl>().is_some() && level < 8 {
+        if compost_chance(item_stack).is_some() && level < 8 {
             if level < 7 {
                 let count = item_stack.item_count;
                 let new_state_id =
@@ -113,10 +167,7 @@ impl ComposterBlock {
         pos: &BlockPos,
     ) -> BlockStateId {
         let level = ComposterLikeProperties::from_state_id(state_id).level;
-        let Some(chance) = stack
-            .get_data_component::<CompostableImpl>()
-            .map(|compostable| compostable.chance)
-        else {
+        let Some(chance) = compost_chance(stack) else {
             return state_id;
         };
         if level >= 7 {
@@ -391,7 +442,7 @@ impl Inventory for ComposterInputContainer {
     ) -> bool {
         !self.changed.load(Ordering::Relaxed)
             && direction == Some(BlockDirection::Up)
-            && stack.get_data_component::<CompostableImpl>().is_some()
+            && compost_chance(stack).is_some()
     }
 
     fn can_take_item_through_face(
@@ -414,7 +465,7 @@ impl Inventory for ComposterInputContainer {
             }
             std::mem::replace(&mut *guard, ItemStack::EMPTY.clone())
         };
-        if contents.get_data_component::<CompostableImpl>().is_some() {
+        if compost_chance(&contents).is_some() {
             self.changed.store(true, Ordering::Relaxed);
             let new_state_id = ComposterBlock::insert_item(
                 None,
