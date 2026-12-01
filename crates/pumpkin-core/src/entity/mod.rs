@@ -289,6 +289,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
+        let _mutation = self.get_entity().checkpoint_mutation();
         self.get_entity()
             .read_nbt_with_max_air_supply(nbt, self.get_max_air_supply());
         if let Some(living) = self.get_living_entity() {
@@ -304,6 +305,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Explicit removal of top-level keys, since a missing key on read keeps the field.
     fn remove_nbt(&self, removed: &[Box<str>]) {
+        let _mutation = self.get_entity().checkpoint_mutation();
         if let Some(owner) = self.get_projectile_owner() {
             owner.remove_nbt(removed);
         }
@@ -1037,6 +1039,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
+        let _mutation = entity.checkpoint_mutation();
         let mut event = crate::plugin::api::events::entity::entity_combust::EntityCombustEvent::new(
             entity.entity_id,
             ticks as f32 / 20.0,
@@ -2102,10 +2105,12 @@ impl Entity {
     }
 
     pub fn add_velocity(&self, velocity: Vector3<f64>) {
+        let _mutation = self.checkpoint_mutation();
         self.set_velocity(self.velocity.load() + velocity);
     }
 
     pub fn set_velocity(&self, velocity: Vector3<f64>) {
+        let _mutation = self.checkpoint_mutation();
         self.velocity.store(velocity);
         self.send_velocity();
     }
@@ -2113,6 +2118,7 @@ impl Entity {
     /// Updates the world reference for this entity.
     /// Called when the entity changes dimensions (e.g., through a nether portal).
     pub fn set_world(&self, world: Arc<World>) {
+        let _mutation = self.checkpoint_mutation();
         let block_pos = self.block_pos.load();
         let biome = world.level.get_rough_biome(&block_pos);
         self.current_biome.store(Arc::new(biome));
@@ -2295,6 +2301,7 @@ impl Entity {
 
     /// Sets the entity's growth age. Negative values indicate that the entity is a baby.
     pub fn set_age(&self, age: i32) {
+        let _mutation = self.checkpoint_mutation();
         let old_age = self.age.swap(age, Relaxed);
         if (old_age < 0) != (age < 0) {
             self.refresh_dimensions();
@@ -2306,6 +2313,7 @@ impl Entity {
     /// Returns `false` if the entity already has the tag or already carries
     /// [`MAX_SCOREBOARD_TAGS`] tags.
     pub fn add_scoreboard_tag(&self, tag: &str) -> bool {
+        let _mutation = self.checkpoint_mutation();
         let mut tags = self
             .scoreboard_tags
             .lock()
@@ -2317,6 +2325,7 @@ impl Entity {
     ///
     /// Returns `false` if the entity did not have the tag.
     pub fn remove_scoreboard_tag(&self, tag: &str) -> bool {
+        let _mutation = self.checkpoint_mutation();
         self.scoreboard_tags
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2325,6 +2334,7 @@ impl Entity {
 
     /// Sets a custom name for the entity, typically used with nametags
     pub fn set_custom_name(&self, name: TextComponent) {
+        let _mutation = self.checkpoint_mutation();
         self.custom_name.store(Arc::new(Some(name.clone())));
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(
@@ -2347,6 +2357,7 @@ impl Entity {
     }
 
     pub fn clear_custom_name(&self) {
+        let _mutation = self.checkpoint_mutation();
         if self.custom_name.load().is_none() {
             return;
         }
@@ -2361,6 +2372,7 @@ impl Entity {
     }
 
     pub fn set_custom_name_visible(&self, visible: bool) {
+        let _mutation = self.checkpoint_mutation();
         self.custom_name_visible.store(visible, Ordering::Relaxed);
         let mut bedrock_meta = SyncedActorDataList::new();
         if let Some(name) = &**self.custom_name.load() {
@@ -2384,6 +2396,7 @@ impl Entity {
     }
 
     pub fn set_air_supply(&self, mut air: i32) {
+        let _mutation = self.checkpoint_mutation();
         if air == self.air_supply.load(Relaxed) {
             return;
         }
@@ -2408,6 +2421,7 @@ impl Entity {
     }
 
     pub fn set_silent(&self, silent: bool) {
+        let _mutation = self.checkpoint_mutation();
         self.silent.store(silent, Ordering::Relaxed);
         self.set_synced_data(tracked_data::entity::DATA_SILENT, silent);
     }
@@ -2417,6 +2431,7 @@ impl Entity {
     }
 
     pub fn set_has_no_gravity(&self, no_gravity: bool) {
+        let _mutation = self.checkpoint_mutation();
         self.has_no_gravity.store(no_gravity, Ordering::Relaxed);
         self.set_synced_data(tracked_data::entity::DATA_NO_GRAVITY, no_gravity);
     }
@@ -3223,6 +3238,7 @@ impl Entity {
     /// Vanilla `Entity.push(Vec3)`. A player's pushes are also kept apart for Bedrock,
     /// whose client doesn't predict them.
     pub fn push_by(&self, impulse: Vector3<f64>) {
+        let _mutation = self.checkpoint_mutation();
         if self.immovable.load(Relaxed) {
             return;
         }
@@ -3235,6 +3251,7 @@ impl Entity {
 
     /// `push_by` on the pusher in its own `pushEntities`, which stays off the Bedrock impulse.
     pub fn push_back_by(&self, impulse: Vector3<f64>) {
+        let _mutation = self.checkpoint_mutation();
         if self.immovable.load(Relaxed) {
             return;
         }
@@ -3544,6 +3561,7 @@ impl Entity {
     }
 
     pub fn move_pos(&self, delta: Vector3<f64>) {
+        let _mutation = self.checkpoint_mutation();
         self.set_pos(self.pos.load() + delta);
     }
 
@@ -3551,6 +3569,7 @@ impl Entity {
 
     // Does not send movement. That must be done separately
     pub fn move_entity(&self, caller: &dyn EntityBase, mut motion: Vector3<f64>) {
+        let _mutation = self.checkpoint_mutation();
         if caller.get_player().is_some() {
             return;
         }
@@ -4187,6 +4206,7 @@ impl Entity {
 
     /// Sets the number of ticks the entity has been frozen.
     pub fn set_frozen_ticks(&self, ticks: i32) {
+        let _mutation = self.checkpoint_mutation();
         let new_frozen_ticks = ticks.max(0);
         self.frozen_ticks.store(new_frozen_ticks, Ordering::Relaxed);
         let mut bedrock_meta = SyncedActorDataList::new();
@@ -4208,6 +4228,7 @@ impl Entity {
 
     /// Sets the `Entity` yaw & pitch rotation
     pub fn set_rotation(&self, yaw: f32, pitch: f32) {
+        let _mutation = self.checkpoint_mutation();
         // TODO
         self.yaw.store(yaw);
         // Java players have no separate head-yaw packet from the client- look yaw is also head yaw.
@@ -4217,6 +4238,7 @@ impl Entity {
     }
 
     pub fn set_pitch(&self, pitch: f32) {
+        let _mutation = self.checkpoint_mutation();
         self.pitch.store(pitch.clamp(-90.0, 90.0) % 360.0);
     }
 
@@ -4401,6 +4423,7 @@ impl Entity {
     }
 
     pub fn set_glowing(&self, glowing: bool) {
+        let _mutation = self.checkpoint_mutation();
         self.has_glowing_tag.store(glowing, Ordering::Relaxed);
         self.update_glowing_flag();
     }
@@ -4421,6 +4444,7 @@ impl Entity {
 
     /// Sets whether the entity is on fire for visual and damage purposes. This is separate from `fire_ticks` which tracks the damage aspect of being on fire.
     pub fn set_on_fire(&self, on_fire: bool) {
+        let _mutation = self.checkpoint_mutation();
         if self.has_visual_fire.load(Ordering::Relaxed) != on_fire {
             self.has_visual_fire.store(on_fire, Ordering::Relaxed);
             self.set_flag(Flag::OnFire, on_fire);
@@ -4993,6 +5017,7 @@ impl Entity {
 
     /// Sets if the entity is invulnerable to all damage types (except `GENERIC_KILL` and `OUT_OF_WORLD`)
     pub fn set_invulnerable(&self, invulnerable: bool) {
+        let _mutation = self.checkpoint_mutation();
         self.invulnerable.store(invulnerable, Relaxed);
     }
 
@@ -6690,11 +6715,15 @@ impl Entity {
     /// acquisition is nonblocking, so nested shared mutation cannot wait on
     /// a queued exclusive writer.
     pub fn checkpoint_mutation(&self) -> std::sync::RwLockReadGuard<'_, ()> {
-        self.checkpoint_mutation.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.checkpoint_mutation
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The journal caller must hold the world's lifecycle checkpoint guard
-    /// before this, and try-lock the participant's own data/inventory locks.
+    /// Lock order: world lifecycle gate, then participant mutation gates,
+    /// then participant data/inventory locks, then the journal archive.
+    /// Exclusive gates and data locks must be tried, never waited on: an
+    /// ordinary mutation may already hold another participant's lock.
     pub fn try_checkpoint_mutation(&self) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
         self.checkpoint_mutation.try_write().ok()
     }
@@ -6909,6 +6938,7 @@ impl Entity {
     }
 
     fn read_nbt_with_max_air_supply(&self, nbt: &NbtCompound, max_air_supply: i32) {
+        let _mutation = self.checkpoint_mutation();
         self.read_placement_nbt(nbt);
         self.fire_ticks.store(
             i32::from(nbt.get_numeric_short("Fire").unwrap_or(0)),
@@ -7176,6 +7206,47 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn checkpoint_excludes_live_rotation_and_rejects_active_mutation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world;
+        use std::sync::{Barrier, mpsc};
+        use std::time::Duration;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let entity = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        );
+        let mutation = entity.checkpoint_mutation();
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert!(entity.try_checkpoint_mutation().is_none()));
+        });
+        drop(mutation);
+        let checkpoint = entity.try_checkpoint_mutation().ok_or("checkpoint busy")?;
+        let before = entity.yaw.load();
+        let started = Barrier::new(2);
+        let (done, completed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                started.wait();
+                entity.set_rotation(before + 45.0, 20.0);
+                let _ = done.send(());
+            });
+            started.wait();
+            let result = completed.recv_timeout(Duration::from_millis(50));
+            let during = entity.yaw.load();
+            drop(checkpoint);
+            assert!(matches!(result, Err(mpsc::RecvTimeoutError::Timeout)));
+            assert_eq!(during, before);
+        });
+        assert_eq!(entity.yaw.load(), before + 45.0);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn native_dimensions_follow_carrier_age_and_attribute_scale() {

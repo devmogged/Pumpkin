@@ -1317,6 +1317,7 @@ impl LivingEntity {
     /// Kept for parity, the tick and respawn paths already treat 0 health like vanilla.
     // TODO: config option to prevent this (clamp the amount or run the real death flow).
     pub fn heal(&self, additional_health: f32) {
+        let _mutation = self.entity.checkpoint_mutation();
         if self.health.load() <= 0.0 || additional_health == 0.0 {
             return;
         }
@@ -1339,6 +1340,7 @@ impl LivingEntity {
     }
 
     pub fn set_health(&self, health: f32) {
+        let _mutation = self.entity.checkpoint_mutation();
         // Clamp to [0, max_health]
         let max_health = self.get_max_health();
         let clamped = health.max(0.0).min(max_health);
@@ -1382,6 +1384,7 @@ impl LivingEntity {
 
     /// Sets the current absorption amount for this entity (yellow hearts)
     pub fn set_absorption(&self, new_abs: f32) {
+        let _mutation = self.entity.checkpoint_mutation();
         // Must be at least 0
         let new_abs = new_abs.max(0.0);
 
@@ -1648,6 +1651,7 @@ impl LivingEntity {
     }
 
     pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
+        let _mutation = self.entity.checkpoint_mutation();
         if !self.can_be_affected(&effect) {
             return false;
         }
@@ -1904,6 +1908,7 @@ impl LivingEntity {
     }
 
     pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
+        let _mutation = self.entity.checkpoint_mutation();
         // Remove the effect
         let succeeded = {
             let mut active = self
@@ -4377,6 +4382,7 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        let _mutation = self.entity.checkpoint_mutation();
         let accepted =
             self.apply_damage_with_context(caller, amount, damage_type, position, source, cause);
         if !accepted

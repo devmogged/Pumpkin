@@ -2099,6 +2099,7 @@ impl World {
             order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
 
             let base = entity.get_entity();
+            let _mutation = base.checkpoint_mutation();
             base.tick_count.fetch_add(1, Relaxed);
             // Vanilla `rideTick`: a rider starts its tick without motion
             if base.has_vehicle() {
@@ -5629,14 +5630,25 @@ impl World {
         _gate: &tokio::sync::MutexGuard<'_, ()>,
         pos: Vector2<i32>,
     ) -> Result<(), String> {
-        let chunk = self.level.get_entity_chunk_checked(pos).await.map_err(|err| err.to_string())?;
+        let chunk = self
+            .level
+            .get_entity_chunk_checked(pos)
+            .await
+            .map_err(|err| err.to_string())?;
         if !chunk.live.load(Ordering::Acquire) {
             return Err("entity checkpoint requires an active chunk".into());
         }
         let entities = self.entities.load_full();
-        let local: Vec<_> = entities.iter().filter(|entity| saved_chunk_pos(entity.as_ref()) == pos).cloned().collect();
+        let local: Vec<_> = entities
+            .iter()
+            .filter(|entity| saved_chunk_pos(entity.as_ref()) == pos)
+            .cloned()
+            .collect();
         self.save_entities_by_chunk(&local, [pos], false).await;
-        self.level.write_entity_chunk_durable(pos, chunk).await.map_err(|err| err.to_string())
+        self.level
+            .write_entity_chunk_durable(pos, chunk)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     /// Apply a startup journal edit to a dormant chunk. Never overwrite a

@@ -174,6 +174,7 @@ impl ItemEntity {
     }
 
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.thrower.store(Some(uuid));
     }
 
@@ -188,6 +189,7 @@ impl ItemEntity {
     }
 
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.pickup_delay
             .store(i32::from(pickup_delay), Ordering::Relaxed);
     }
@@ -198,6 +200,7 @@ impl ItemEntity {
 
     /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout. True once the whole stack moved.
     pub fn insert_into(&self, insert: impl FnOnce(ItemStack) -> ItemStack) -> bool {
+        let _mutation = self.entity.checkpoint_mutation();
         let mut stack = self
             .item_stack
             .lock()
