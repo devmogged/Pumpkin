@@ -394,7 +394,10 @@ impl EntityBase for InteractionEntity {
     }
 
     fn is_immune_to_explosion(&self) -> bool {
-        true
+        // Vanilla interaction boxes and nonphysical mod actors stay immune.
+        // A physical actor with a native damage callback participates in the
+        // same exposure, damage and knockback calculation as other entities.
+        self.entity.no_physics.load(Ordering::Relaxed) || !self.can_be_hit_by_projectile()
     }
 
     fn damage_with_context(
@@ -503,4 +506,45 @@ fn as_interaction(entity: &dyn EntityBase) -> Option<&InteractionEntity> {
         return None;
     }
     entity.cast_any().downcast_ref::<InteractionEntity>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use pumpkin_data::entity::EntityType;
+
+    struct Combat;
+
+    impl InteractionBehavior for Combat {
+        fn loaded(&self, _: &InteractionEntity) {}
+        fn tick(&self, _: &InteractionEntity) {}
+        fn interact(&self, _: &InteractionEntity, _: &Player) -> bool {
+            false
+        }
+        fn removed(&self, _: &InteractionEntity, _: RemovalReason) {}
+        fn accepts_damage(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn only_physical_combat_actors_admit_explosions() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let carrier = InteractionEntity::new(Entity::new(
+            world,
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::INTERACTION,
+        ));
+        assert!(carrier.is_immune_to_explosion());
+        carrier.entity.no_physics.store(false, Ordering::Relaxed);
+        assert!(carrier.is_immune_to_explosion());
+        carrier.attach(Arc::new(Combat));
+        assert!(!carrier.is_immune_to_explosion());
+        carrier.entity.no_physics.store(true, Ordering::Relaxed);
+        assert!(carrier.is_immune_to_explosion());
+        Ok(())
+    }
 }
