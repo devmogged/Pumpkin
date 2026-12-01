@@ -1492,6 +1492,7 @@ pub(crate) fn pick_up_nearby_items(mob: &dyn Mob) {
         let Some(item) = candidate.get_item_entity() else {
             continue;
         };
+        let _mutation = item.get_entity().checkpoint_mutation();
         if item.get_entity().is_removed() || item.get_pickup_delay() != 0 {
             continue;
         }

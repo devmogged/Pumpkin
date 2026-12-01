@@ -164,6 +164,10 @@ pub fn build() -> TokenStream {
             Some(quote! { (crate::environment_attribute::EnvironmentAttribute::#variant, #value) })
         }).collect();
         let downfall = biome.downfall;
+        let water_color = biome
+            .effects
+            .water_color
+            .map_or_else(|| quote! { None }, |rgb| quote! { Some(#rgb) });
         let carvers: Vec<TokenStream> = biome
             .carvers
             .iter()
@@ -274,6 +278,7 @@ pub fn build() -> TokenStream {
                 id: #index,
                 registry_id: #name,
                 be_network_id: #be_network_id,
+                water_color: #water_color,
                 boolean_attributes: &[#(#boolean_attributes),*],
                 weather: Weather::new(
                      #has_precipitation,
@@ -317,6 +322,7 @@ pub fn build() -> TokenStream {
             pub id: u8,
             pub registry_id: &'static str,
             pub be_network_id: u8,
+            pub water_color: Option<u32>,
             pub boolean_attributes: &'static [(crate::environment_attribute::EnvironmentAttribute, bool)],
             pub weather: Weather,
             pub carvers: &'static [&'static crate::carver::CarverConfig],

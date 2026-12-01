@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn appended_native_table_preserves_seeded_pool_and_parent_modifier_mode() {
+    fn additions(key: &str, _: &LootContextParameters<'_>) -> Vec<LootAppendTable> {
+        let inherit_modifiers = match key {
+            "test:append_native" => true,
+            "test:append_raw" => false,
+            _ => return Vec::new(),
+        };
+        vec![LootAppendTable {
+            key: "minecraft:chests/spawn_bonus_chest".into(),
+            inherit_modifiers,
+        }]
+    }
+    assert!(install_loot_append_table_hook(additions));
+    let parent = std::sync::Arc::new(
+        parse_loot_table(
+            r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+        )
+        .unwrap(),
+    );
+    let direct = parse_loot_table(r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]},{"entries":[{"type":"minecraft:loot_table","value":"minecraft:chests/spawn_bonus_chest"}]}]}"#).unwrap();
+    let summarize = |drops: Vec<ItemStack>| {
+        drops
+            .into_iter()
+            .map(|s| (s.item.id, s.item_count))
+            .collect::<Vec<_>>()
+    };
+    for seed in 1..32 {
+        let actual = LootTableHandle::from(parent.clone())
+            .named("test:append_native".into())
+            .generate_loot(seed);
+        assert_eq!(
+            summarize(actual),
+            summarize(generate_dynamic_loot(&direct, seed))
+        );
+    }
+    let parent = std::sync::Arc::new(parse_loot_table(r#"{"modifier":{"type":"minecraft:set_count","count":1,"add":true},"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#).unwrap());
+    let inherited = LootTableHandle::from(parent.clone())
+        .named("test:append_native".into())
+        .generate_loot(42);
+    let raw = LootTableHandle::from(parent)
+        .named("test:append_raw".into())
+        .generate_loot(42);
+    assert_eq!(inherited[0].item_count, 2);
+    assert_eq!(raw[0].item_count, 2);
+    assert_ne!(summarize(inherited), summarize(raw));
+}
+
+#[test]
 fn additive_pool_uses_actual_tool_context_and_preserves_base_drops() {
     fn append(key: &str, params: &LootContextParameters<'_>) -> Vec<LootAppendPool> {
         if key != "test:context_append"

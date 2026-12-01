@@ -5,6 +5,35 @@ use serde_json::Value;
 #[cfg(feature = "codegen")]
 use {proc_macro2::TokenStream, quote::quote};
 
+#[derive(Default, Deserialize)]
+pub struct BiomeEffects {
+    #[serde(default, deserialize_with = "deserialize_water_color")]
+    pub water_color: Option<u32>,
+}
+
+fn deserialize_water_color<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Color {
+        Packed(u32),
+        Hex(String),
+    }
+    let color = match Color::deserialize(deserializer)? {
+        Color::Packed(rgb) => Some(rgb),
+        Color::Hex(hex) => hex
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6)
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok()),
+    };
+    color
+        .filter(|rgb| *rgb <= 0xff_ffff)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("expected a 24-bit RGB water color"))
+}
+
 fn deserialize_carvers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -32,6 +61,8 @@ pub struct BiomeFile {
     pub temperature: f32,
     /// Downfall value affecting how wet the biome is (influences snow/rain).
     pub downfall: f32,
+    #[serde(default)]
+    pub effects: BiomeEffects,
     /// Optional modifier that changes how temperature is applied.
     pub temperature_modifier: Option<TemperatureModifier>,
     #[serde(default, deserialize_with = "deserialize_carvers")]

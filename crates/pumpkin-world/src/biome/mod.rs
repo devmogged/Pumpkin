@@ -229,6 +229,20 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(crate) fn seed_nether_cache_for_test(previous: Option<&'static BiomeTree>) {
+    LAST_FLAT_LEAF.with_borrow_mut(|cache| {
+        *cache = None;
+        if let Some(BiomeTree::Leaf { parameters, biome }) = previous {
+            let point = std::array::from_fn(|i| parameters[i].min);
+            assert_eq!(
+                NETHER_FLAT_TREE.get(FlatTreeKind::Nether, &point, cache),
+                *biome
+            );
+        }
+    });
+}
+
 pub trait BiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome;
 }

@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex, OnceLock, PoisonError, TryLockError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use uuid::Uuid;
 
@@ -49,6 +49,8 @@ pub struct InteractionEntity {
     behavior: OnceLock<Arc<dyn InteractionBehavior>>,
     activity: Mutex<()>,
     pending_removal: Mutex<Option<RemovalReason>>,
+    passenger_limit: AtomicUsize,
+    rider_input: Mutex<Option<(i32, i64, i32)>>,
 }
 
 /// Optional server-side behavior for an interaction entity. The vanilla
@@ -57,7 +59,29 @@ pub trait InteractionBehavior: Send + Sync {
     fn loaded(&self, carrier: &InteractionEntity);
     fn tick(&self, carrier: &InteractionEntity);
     fn interact(&self, carrier: &InteractionEntity, player: &Player) -> bool;
+    fn interact_at(
+        &self,
+        carrier: &InteractionEntity,
+        player: &Player,
+        _hit: Option<Vector3<f64>>,
+    ) -> bool {
+        self.interact(carrier, player)
+    }
     fn removed(&self, carrier: &InteractionEntity, reason: RemovalReason);
+    fn accepts_damage(&self) -> bool {
+        false
+    }
+    fn damage(
+        &self,
+        _carrier: &InteractionEntity,
+        _amount: f32,
+        _damage_type: DamageType,
+        _position: Option<Vector3<f64>>,
+        _source: Option<&dyn EntityBase>,
+        _cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        false
+    }
 }
 
 impl InteractionEntity {
@@ -78,7 +102,36 @@ impl InteractionEntity {
             behavior: OnceLock::new(),
             activity: Mutex::new(()),
             pending_removal: Mutex::new(None),
+            passenger_limit: AtomicUsize::new(0),
+            rider_input: Mutex::new(None),
         })
+    }
+
+    /// Store transient input for a particular rider; never persisted.
+    pub fn set_rider_input(&self, rider: i32, keys: i32) {
+        let tick = self.entity.world.load().get_world_age();
+        *self
+            .rider_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((rider, tick, keys));
+    }
+
+    /// Input is usable in the submission tick and the next tick, allowing
+    /// either entity tick order without continuing an abandoned command.
+    pub fn rider_input(&self, rider: i32) -> Option<i32> {
+        let now = self.entity.world.load().get_world_age();
+        let frame = *self
+            .rider_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        frame.and_then(|(id, tick, keys)| {
+            (id == rider && now >= tick && now.saturating_sub(tick) <= 1).then_some(keys)
+        })
+    }
+
+    /// Configure the number of riders for a native vehicle. Zero restores vanilla admission.
+    pub fn set_passenger_limit(&self, limit: usize) {
+        self.passenger_limit.store(limit, Ordering::Relaxed);
     }
 
     pub fn attach(&self, behavior: Arc<dyn InteractionBehavior>) {
@@ -132,6 +185,7 @@ impl InteractionEntity {
     }
 
     pub fn set_width(&self, width: f32) {
+        let _mutation = self.entity.checkpoint_mutation();
         *self
             .width
             .lock()
@@ -149,6 +203,7 @@ impl InteractionEntity {
     }
 
     pub fn set_height(&self, height: f32) {
+        let _mutation = self.entity.checkpoint_mutation();
         *self
             .height
             .lock()
@@ -163,6 +218,7 @@ impl InteractionEntity {
     }
 
     pub fn set_response(&self, response: bool) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.response.store(response, Ordering::Relaxed);
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::interaction::RESPONSE, response);
@@ -197,6 +253,15 @@ impl InteractionEntity {
 }
 
 impl EntityBase for InteractionEntity {
+    fn max_passengers(&self) -> usize {
+        self.passenger_limit.load(Ordering::Relaxed).max(1)
+    }
+
+    fn forced_passenger_limit(&self) -> Option<usize> {
+        let limit = self.passenger_limit.load(Ordering::Relaxed);
+        (limit != 0).then_some(limit)
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_float(
             "width",
@@ -232,6 +297,7 @@ impl EntityBase for InteractionEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        let _mutation = self.entity.checkpoint_mutation();
         let width = nbt.get_float("width").unwrap_or(1.0);
         let height = nbt.get_float("height").unwrap_or(1.0);
         let response = nbt.get_bool("response").unwrap_or(false);
@@ -320,7 +386,11 @@ impl EntityBase for InteractionEntity {
     }
 
     fn can_be_hit_by_projectile(&self) -> bool {
-        false
+        !self.entity.is_removed()
+            && self
+                .behavior
+                .get()
+                .is_some_and(|behavior| behavior.accepts_damage())
     }
 
     fn is_immune_to_explosion(&self) -> bool {
@@ -330,12 +400,24 @@ impl EntityBase for InteractionEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
-        _damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        if self
+            .behavior
+            .get()
+            .is_some_and(|behavior| behavior.accepts_damage())
+        {
+            return amount.is_finite()
+                && amount > 0.0
+                && self.run(false, |behavior| {
+                    behavior.damage(self, amount, damage_type, position, source, cause)
+                });
+        }
+        let _mutation = self.entity.checkpoint_mutation();
         let player = source
             .or(cause)
             .and_then(|e| e.cast_any().downcast_ref::<Player>());
@@ -356,6 +438,7 @@ impl EntityBase for InteractionEntity {
         if self.behavior.get().is_some() {
             return self.run(false, |behavior| behavior.interact(self, player));
         }
+        let _mutation = self.entity.checkpoint_mutation();
         let timestamp = self.entity.world.load().get_world_age();
         *self
             .interaction
@@ -370,6 +453,17 @@ impl EntityBase for InteractionEntity {
     fn interact_with_hand(&self, player: &Arc<Player>, _: &mut ItemStack, _: Hand) -> Option<bool> {
         self.behavior.get()?;
         Some(self.run(false, |behavior| behavior.interact(self, player)))
+    }
+
+    fn interact_with_hand_at(
+        &self,
+        player: &Arc<Player>,
+        _: &mut ItemStack,
+        _: Hand,
+        hit: Option<Vector3<f64>>,
+    ) -> Option<bool> {
+        self.behavior.get()?;
+        Some(self.run(false, |behavior| behavior.interact_at(self, player, hit)))
     }
 }
 

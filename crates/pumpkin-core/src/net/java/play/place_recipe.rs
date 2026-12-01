@@ -182,6 +182,15 @@ impl JavaClient {
                     }
                 }
 
+                pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Dye {
+                    target, dye, ..
+                } => {
+                    if grid_size < 2 {
+                        return;
+                    }
+                    ingredient_slots[0] = Some(GenericIngredient::Dynamic(target));
+                    ingredient_slots[1] = Some(GenericIngredient::Dynamic(dye));
+                }
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless {
                     ingredients,
                     ..

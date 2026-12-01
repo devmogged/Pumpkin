@@ -84,6 +84,7 @@ pub struct Level {
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) before_chunk_unload: Arc<OnceLock<Box<BeforeChunkUnload>>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
+    entity_uuids: crate::entity_uuid_ledger::EntityUuidLedger,
     // Ordinary loading can fall back to an empty chunk after an I/O error.
     // That fallback is not authoritative enough for durable publication.
     failed_entity_reads: dashmap::DashSet<Vector2<i32>, FxBuildHasher>,
@@ -319,6 +320,8 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let entity_uuids =
+            crate::entity_uuid_ledger::EntityUuidLedger::open(&level_folder.entities_folder);
         let level_ref = Arc::new(Self {
             seed,
             world_portal: ArcSwap::new(Arc::new(None)),
@@ -334,6 +337,7 @@ impl Level {
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             before_chunk_unload: Arc::new(OnceLock::new()),
             loaded_entity_chunks: Arc::default(),
+            entity_uuids,
             failed_entity_reads: dashmap::DashSet::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
@@ -839,7 +843,45 @@ impl Level {
             .entity_saver
             .delete_chunk(&self.level_folder, pos)
             .await;
+        if entity_deleted {
+            self.replace_dormant_entity_uuids(pos, &[]);
+        }
         chunk_deleted || entity_deleted
+    }
+
+    pub fn replace_dormant_entity_uuids(
+        &self,
+        pos: Vector2<i32>,
+        records: &[pumpkin_nbt::compound::NbtCompound],
+    ) {
+        self.entity_uuids.replace_chunk(pos, records);
+    }
+
+    pub fn entity_uuid_present_or_unknown(
+        &self,
+        id: uuid::Uuid,
+        live: impl FnOnce() -> bool,
+    ) -> bool {
+        self.entity_uuids.contains_or_unknown(id, live)
+    }
+
+    pub fn reserve_unloading_entity_uuids(&self) -> crate::UnloadingUuids<'_> {
+        self.entity_uuids.unload()
+    }
+
+    /// Locate dormant UUID records without loading or activating their chunks.
+    /// None means the index cannot establish a reliable answer.
+    pub fn dormant_entity_locations(&self, id: uuid::Uuid) -> Option<Vec<Vector2<i32>>> {
+        self.entity_uuids.dormant_locations(id)
+    }
+
+    /// Take the live snapshot under the unload reservation lock.
+    pub fn entity_uuid_locations<T>(
+        &self,
+        id: uuid::Uuid,
+        live: impl FnOnce() -> T,
+    ) -> Option<(T, Vec<Vector2<i32>>)> {
+        self.entity_uuids.locations(id, live)
     }
 
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
@@ -1106,6 +1148,37 @@ impl Level {
         }
     }
 
+    /// Fetch a saved chunk without generating terrain or publishing it into
+    /// the active chunk map. Callers must fence concurrent chunk activation.
+    pub async fn fetch_saved_chunk(
+        &self,
+        pos: Vector2<i32>,
+    ) -> Result<Option<SyncChunk>, ChunkReadingError> {
+        let (tx, mut rx) = mpsc::channel(1);
+        self.chunk_saver
+            .fetch_chunks(&self.level_folder, &[pos], tx)
+            .await;
+        match rx.recv().await {
+            Some(LoadedData::Loaded(chunk)) => Ok(Some(chunk)),
+            Some(LoadedData::Missing(_)) => Ok(None),
+            Some(LoadedData::Error((_, err))) => Err(err),
+            None => Err(ChunkReadingError::IoError(std::io::Error::other(
+                "chunk read ended without a result",
+            ))),
+        }
+    }
+
+    /// Flush the exact fenced chunk snapshot and acknowledge the region write.
+    pub async fn write_chunk_durable(
+        &self,
+        pos: Vector2<i32>,
+        chunk: SyncChunk,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        self.chunk_saver
+            .save_chunk_durable(&self.level_folder, pos, chunk)
+            .await
+    }
+
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
         if chunks_to_write.is_empty() {
             return;
@@ -1172,6 +1245,35 @@ impl Level {
             )
         });
         Biome::from_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
+    }
+
+    /// Resolve the same seeded quart cell as vanilla's block-position biome lookup.
+    /// No chunks are loaded and missing palette entries are not replaced by defaults.
+    #[must_use]
+    pub fn get_biome_if_loaded(&self, position: &BlockPos) -> Option<&'static Biome> {
+        if !self.loaded_chunks.contains_key(&position.chunk_position()) {
+            return None;
+        }
+        let generator = self.world_gen.load();
+        let dimension = generator.dimension();
+        let quart = crate::generation::biome::get_biome_blend(
+            dimension.min_y,
+            dimension.height,
+            generator.biome_mixer_seed(),
+            position.0.x,
+            position.0.y,
+            position.0.z,
+        );
+        let sample = BlockPos::new(quart.x << 2, quart.y << 2, quart.z << 2);
+        let (chunk_pos, relative) = sample.chunk_and_chunk_relative_position();
+        let id = self.read_chunk_sync(&chunk_pos, |chunk| {
+            chunk.section.get_rough_biome_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+            )
+        })??;
+        Biome::from_id(id)
     }
 
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {
@@ -1333,7 +1435,7 @@ mod tests {
             panic!("block chunk was not persisted");
         };
         assert_eq!(
-            saved_block.get_block_absolute_y(0, 64, 0),
+            saved_block.section.get_block_absolute_y(0, 64, 0),
             Some(Block::STONE.default_state.id)
         );
         let saved = reopened.get_entity_chunk(pos).await;

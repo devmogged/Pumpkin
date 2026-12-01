@@ -56,7 +56,11 @@ fn normalize_id(id: &str) -> String {
 
 fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
     match value {
-        Value::String(s) => Some(OwnedRecipeIngredient::Simple(normalize_id(s))),
+        Value::String(s) => Some(if let Some(tag) = s.strip_prefix('#') {
+            OwnedRecipeIngredient::Tagged(normalize_id(tag))
+        } else {
+            OwnedRecipeIngredient::Simple(normalize_id(s))
+        }),
         Value::Object(map) => map
             .get("tag")
             .and_then(Value::as_str)
@@ -312,11 +316,12 @@ fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
     let target = parse_ingredient(value.get("target")?)?;
     let dye = parse_ingredient(value.get("dye")?)?;
     let result = parse_result(value.get("result")?)?;
-    Some(OwnedCraftingRecipe::Shapeless {
+    Some(OwnedCraftingRecipe::Dye {
         recipe_id: Some(recipe_id),
         category,
         group,
-        ingredients: vec![target, dye],
+        target,
+        dye,
         result,
     })
 }
@@ -465,6 +470,27 @@ mod tests {
         assert_eq!(shrink(&["   "]), None);
         assert_eq!(shrink(&["  # "]), None);
         assert_eq!(shrink(&["#", "#", "#", "#"]), None);
+    }
+
+    #[test]
+    fn dynamic_dye_keeps_serializer_id_and_tag() {
+        let json = r##"{"type":"minecraft:crafting_dye","target":"minecraft:leather_helmet","dye":"#minecraft:dyes","result":{"id":"minecraft:leather_helmet"}}"##;
+        let recipe = parse_recipe("test", "dye", json).unwrap();
+        assert_eq!(recipe.recipe_id(), Some("test:dye"));
+        let DynamicRecipe::Crafting(OwnedCraftingRecipe::Dye {
+            target,
+            dye,
+            result,
+            ..
+        }) = recipe
+        else {
+            panic!("expected dynamic dye");
+        };
+        assert!(
+            matches!(target, OwnedRecipeIngredient::Simple(ref id) if id == "minecraft:leather_helmet")
+        );
+        assert!(matches!(dye, OwnedRecipeIngredient::Tagged(ref id) if id == "minecraft:dyes"));
+        assert_eq!(result.item_id, "minecraft:leather_helmet");
     }
 
     #[test]

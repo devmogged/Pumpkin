@@ -40,6 +40,20 @@ use crate::world::entity_islands::{self, AuditedReach};
 pub type ItemDestroyedHook = fn(&Arc<World>, &ItemStack, Option<DamageType>);
 static ITEM_DESTROYED_HOOK: OnceLock<ItemDestroyedHook> = OnceLock::new();
 
+#[derive(Clone, Copy)]
+pub enum ItemLossCause {
+    Damage(DamageType),
+    Despawn,
+    Void,
+}
+
+pub type ItemLossVeto = fn(&Arc<World>, &ItemStack, ItemLossCause) -> bool;
+static ITEM_LOSS_VETO: OnceLock<ItemLossVeto> = OnceLock::new();
+
+pub fn install_item_loss_veto(hook: ItemLossVeto) -> bool {
+    ITEM_LOSS_VETO.set(hook).is_ok()
+}
+
 pub fn install_item_destroyed_hook(hook: ItemDestroyedHook) -> bool {
     ITEM_DESTROYED_HOOK.set(hook).is_ok()
 }
@@ -174,6 +188,7 @@ impl ItemEntity {
     }
 
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.thrower.store(Some(uuid));
     }
 
@@ -188,6 +203,7 @@ impl ItemEntity {
     }
 
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
+        let _mutation = self.entity.checkpoint_mutation();
         self.pickup_delay
             .store(i32::from(pickup_delay), Ordering::Relaxed);
     }
@@ -198,6 +214,7 @@ impl ItemEntity {
 
     /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout. True once the whole stack moved.
     pub fn insert_into(&self, insert: impl FnOnce(ItemStack) -> ItemStack) -> bool {
+        let _mutation = self.entity.checkpoint_mutation();
         let mut stack = self
             .item_stack
             .lock()
@@ -302,6 +319,8 @@ impl ItemEntity {
         } else {
             (other, self)
         };
+        let _low_mutation = low.entity.checkpoint_mutation();
+        let _high_mutation = high.entity.checkpoint_mutation();
         let Some(_reservation) = ItemMergeReservation::acquire(low, high) else {
             return;
         };
@@ -569,6 +588,19 @@ impl ItemEntity {
         entity.velocity.store(velo);
     }
 
+    fn loss_vetoed(&self, world: &Arc<World>, cause: ItemLossCause) -> bool {
+        let Some(hook) = ITEM_LOSS_VETO.get() else {
+            return false;
+        };
+        let snapshot = self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // Do not hold inventory locks while entering a mod callback.
+        !snapshot.is_empty() && hook(world, &snapshot, cause)
+    }
+
     fn process_age_and_merge(&self) -> bool {
         let entity = &self.entity;
 
@@ -592,6 +624,10 @@ impl ItemEntity {
         if age >= LIFETIME {
             let entity_id = entity.entity_id;
             let world = entity.world.load_full();
+            if self.loss_vetoed(&world, ItemLossCause::Despawn) {
+                self.item_age.fetch_min(LIFETIME - 1, Ordering::Relaxed);
+                return true;
+            }
             if !world.cancelled_by_plugin(|| {
                 crate::plugin::api::events::entity::item_despawn::ItemDespawnEvent::new(entity_id)
             }) && let Some(e) = world.get_entity_by_id(entity_id)
@@ -687,6 +723,7 @@ impl EntityBase for ItemEntity {
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        let _mutation = self.entity.checkpoint_mutation();
         let entity = &self.entity;
         if self
             .item_stack
@@ -761,6 +798,7 @@ impl EntityBase for ItemEntity {
     ) -> bool {
         // Vanilla `ItemEntity.hurtServer`.
         let entity = &self.entity;
+        let _mutation = entity.checkpoint_mutation();
         if entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
@@ -777,6 +815,9 @@ impl EntityBase for ItemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .can_be_hurt_by(damage_type);
         if !can_be_hurt {
+            return false;
+        }
+        if self.loss_vetoed(&world, ItemLossCause::Damage(damage_type)) {
             return false;
         }
 
@@ -820,11 +861,19 @@ impl EntityBase for ItemEntity {
         true
     }
 
+    fn tick_in_void(&self, _caller: &dyn EntityBase) {
+        let world = self.entity.world.load_full();
+        if !self.loss_vetoed(&world, ItemLossCause::Void) {
+            self.entity.remove();
+        }
+    }
+
     fn receives_player_touch(&self) -> bool {
         true
     }
 
     fn on_player_collision(&self, player: &Arc<Player>) {
+        let _mutation = self.entity.checkpoint_mutation();
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
             return;

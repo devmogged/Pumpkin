@@ -372,13 +372,7 @@ impl ProtoChunk {
             super::generator::WorldGenerator::Flat(_) => Block::AIR.default_state,
             super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.default_block(),
         };
-        let biome_mixer_seed = match generator {
-            super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.biome_mixer_seed,
-            super::generator::WorldGenerator::Flat(flat_gen) => {
-                crate::biome::hash_seed(flat_gen.seed)
-            }
-            super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.biome_mixer_seed(),
-        };
+        let biome_mixer_seed = generator.biome_mixer_seed();
 
         let default_heightmap = [(bottom_y as i16) - 1; CHUNK_AREA];
         let unprimed_wg_heightmap = [i16::MIN; CHUNK_AREA];
@@ -1377,8 +1371,8 @@ impl ProtoChunk {
     #[must_use]
     pub(crate) fn get_terrain_gen_biome_pos(&self, x: i32, y: i32, z: i32) -> Vector3<i32> {
         biome::get_biome_blend(
-            self.bottom_y(),
-            self.height(),
+            i32::from(self.bottom_y()),
+            i32::from(self.height()),
             self.biome_mixer_seed,
             x,
             y,

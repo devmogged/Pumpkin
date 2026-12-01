@@ -113,6 +113,15 @@ impl WorldGenerator {
         }
     }
 
+    #[must_use]
+    pub fn biome_mixer_seed(&self) -> i64 {
+        match self {
+            Self::Noise(generator) => generator.biome_mixer_seed,
+            Self::Flat(generator) => crate::biome::hash_seed(generator.seed),
+            Self::Custom(generator) => generator.biome_mixer_seed(),
+        }
+    }
+
     /// See [`VanillaGenerator::can_locate_structure`]. Other generators keep every structure.
     #[must_use]
     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
