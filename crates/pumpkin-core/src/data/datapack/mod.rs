@@ -3097,28 +3097,78 @@ mod tests {
         .expect("the test server must start")
     }
 
-    #[test]
-    fn noise_datapack_override_preserves_saved_overworld_generator() {
-        use pumpkin_data::dimension::Dimension;
+    #[tokio::test]
+    async fn noise_datapack_override_preserves_saved_overworld_generator() {
+        use pumpkin_config::world::LevelConfig;
+        use pumpkin_data::{
+            dimension::Dimension, noise_settings::NoiseSettings, registry::RegistryEntryData,
+        };
         use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::generation::{
+            generator::WorldGenerator, worldgen_overrides::WorldgenOverrides,
+        };
+        use pumpkin_world::level::Level;
         use pumpkin_world::world_info::WorldGenSettings;
-        use std::collections::HashMap;
+        use pumpkin_world::world_info::data_files::{
+            read_world_gen_settings, write_world_gen_settings,
+        };
 
-        let saved = WorldGenSettings::new(Seed(0)).dimensions;
+        let world = tempfile::tempdir().expect("world");
+        let pack = tempfile::tempdir().expect("pack");
+        let saved = WorldGenSettings::new(Seed(0));
+        write_world_gen_settings(world.path(), &saved, 5023).expect("write saved worldgen");
         let overworld = Dimension::OVERWORLD;
         let id = overworld.minecraft_name;
         let amplified = WorldGenSettings::from_preset_name("minecraft:amplified", Seed(0))
             .expect("amplified preset");
-        let override_definition =
-            serde_json::to_value(&amplified.dimensions[id]).expect("serialize noise definition");
-        let resolved = DatapackManager::resolve_dimensions(
-            saved.clone(),
-            HashMap::from([(id.to_owned(), override_definition)]),
-            &[overworld],
+        let dimension_dir = pack.path().join("data/minecraft/dimension");
+        std::fs::create_dir_all(&dimension_dir).expect("dimension directory");
+        std::fs::write(
+            dimension_dir.join("overworld.json"),
+            serde_json::to_vec(&amplified.dimensions[id]).expect("serialize noise definition"),
         )
-        .expect("ignore unsupported noise override");
+        .expect("write noise override");
+        let types = [RegistryEntryData {
+            entry_id: id.into(),
+            data: None,
+        }];
 
-        assert_eq!(resolved, saved);
+        // The current resolver selects levels and synced type IDs; the level
+        // selects the active generator without overwriting the saved definition.
+        for (mut overrides, expected) in [
+            (
+                WorldgenOverrides::from_packs([pack.path()]),
+                NoiseSettings::AMPLIFIED,
+            ),
+            (WorldgenOverrides::default(), NoiseSettings::OVERWORLD),
+        ] {
+            let resolved = overrides
+                .resolve_dimensions(vec![overworld], &saved.dimensions, &types)
+                .expect("resolve overworld");
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(resolved[0].minecraft_name, id);
+            assert_eq!(resolved[0].id, overworld.id);
+            let level = Level::from_root_folder_with_overrides(
+                &LevelConfig::default(),
+                world.path().to_path_buf(),
+                0,
+                resolved[0],
+                Some(&overrides),
+            );
+            assert_eq!(level.dimension_type_id, 0);
+            {
+                let generator = level.world_gen.load();
+                let WorldGenerator::Noise(generator) = generator.as_ref() else {
+                    panic!("expected a noise generator");
+                };
+                assert_eq!(*generator.settings, expected);
+            }
+            level.shutdown().await;
+            assert_eq!(
+                read_world_gen_settings(world.path()).expect("saved worldgen"),
+                saved
+            );
+        }
     }
 
     #[tokio::test]
