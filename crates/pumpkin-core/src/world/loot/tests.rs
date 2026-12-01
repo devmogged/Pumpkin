@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn additive_pool_uses_actual_tool_context_and_preserves_base_drops() {
+    fn append(key: &str, params: &LootContextParameters<'_>) -> Vec<LootAppendPool> {
+        if key != "test:context_append"
+            || tool_enchantment_level(params, "minecraft:silk_touch") > 0
+        {
+            return Vec::new();
+        }
+        let Some(tool) = params.tool.as_ref() else {
+            return Vec::new();
+        };
+        if tool.item != &Item::DIAMOND_PICKAXE {
+            return Vec::new();
+        }
+        vec![LootAppendPool {
+            item: &Item::DIAMOND,
+            count: 1 + tool_enchantment_level(params, "minecraft:fortune"),
+            chance: 1.0,
+        }]
+    }
+    assert!(install_loot_append_hook(append));
+    let table = parse_loot_table(
+        r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+    )
+    .unwrap();
+    let handle =
+        LootTableHandle::from(std::sync::Arc::new(table)).named("test:context_append".into());
+    for (enchantment, expected) in [
+        (None, 1),
+        (Some((&pumpkin_data::Enchantment::FORTUNE, 3)), 4),
+        (Some((&pumpkin_data::Enchantment::SILK_TOUCH, 1)), 0),
+    ] {
+        let mut tool = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+        if let Some((enchantment, level)) = enchantment {
+            tool.add_enchantment(enchantment, level);
+        }
+        let drops = handle.generate_loot_with_context(
+            42,
+            &LootContextParameters {
+                tool: Some(tool),
+                ..Default::default()
+            },
+        );
+        assert_eq!(drops[0].item, &Item::STONE);
+        assert_eq!(
+            drops
+                .iter()
+                .filter(|s| s.item == &Item::DIAMOND)
+                .map(|s| i32::from(s.item_count))
+                .sum::<i32>(),
+            expected
+        );
+    }
+    let drops = handle.generate_loot(42);
+    assert_eq!(drops.len(), 1);
+    assert_eq!(drops[0].item, &Item::STONE);
+}
+
+#[test]
 fn alternatives_use_the_first_matching_child() {
     let table = crate::data::datapack::loot_table_loader::parse_loot_table(
             r#"{"pools":[{"rolls":4,"entries":[{"type":"minecraft:alternatives","children":[{"type":"minecraft:item","name":"minecraft:stone"},{"type":"minecraft:item","name":"minecraft:diamond"}]}]}]}"#,

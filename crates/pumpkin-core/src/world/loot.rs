@@ -23,7 +23,7 @@ pub struct LootAppendPool {
     pub count: i32,
     pub chance: f64,
 }
-type LootAppendHook = fn(&str) -> Vec<LootAppendPool>;
+type LootAppendHook = fn(&str, &LootContextParameters<'_>) -> Vec<LootAppendPool>;
 static LOOT_APPEND: std::sync::OnceLock<LootAppendHook> = std::sync::OnceLock::new();
 
 pub fn install_loot_append_hook(hook: LootAppendHook) -> bool {
