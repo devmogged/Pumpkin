@@ -265,7 +265,7 @@ mod tests {
                 .generate_loot_with_context(seed, params)
                 .iter()
                 .filter(|stack| stack.item == &Item::STICK)
-                .map(|stack| stack.item_count)
+                .map(|stack| i32::from(stack.item_count))
                 .sum::<i32>()
         };
         let normal = LootContextParameters::default();
