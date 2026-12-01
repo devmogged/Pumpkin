@@ -718,6 +718,10 @@ impl Server {
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
+        self.save_all_with_flush(false).await
+    }
+
+    pub async fn save_all_with_flush(&self, flush: bool) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 
         if let Err(err) = self.save_world_info() {
@@ -741,6 +745,9 @@ impl Server {
 
         for world in self.worlds.load().iter() {
             world.save().await;
+            if flush {
+                world.level.save_and_flush().await?;
+            }
         }
 
         self.management_hub.broadcast_server_saved();

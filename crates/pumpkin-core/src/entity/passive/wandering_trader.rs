@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, RwLock, Weak};
 use uuid::Uuid;
 
 use pumpkin_data::effect::StatusEffect;
@@ -63,7 +63,87 @@ fn create_invisibility_potion() -> ItemStack {
     stack
 }
 
-use crate::data::datapack::trade_loader::{DynamicTradeModifier, DynamicVillagerTrade};
+use crate::data::datapack::trade_loader::{
+    DynamicTradeModifier, DynamicVillagerTrade, DynamicVillagerTradeItem,
+};
+
+/// Fixed-price offer supplied by an embedder before world startup.
+pub struct RegisteredWanderingTrade {
+    pub uncommon: bool,
+    pub cost: String,
+    pub result: String,
+    pub cost_count: u8,
+    pub result_count: u8,
+    pub max_uses: i32,
+    pub xp: i32,
+    pub price_multiplier: f32,
+}
+
+static REGISTERED_TRADES: LazyLock<RwLock<Vec<RegisteredWanderingTrade>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn register_wandering_trades(trades: Vec<RegisteredWanderingTrade>) {
+    REGISTERED_TRADES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .extend(trades);
+}
+
+impl RegisteredWanderingTrade {
+    fn resolve(&self) -> Option<DynamicVillagerTrade> {
+        let cost = Item::from_registry_key(&self.cost)?;
+        let result = Item::from_registry_key(&self.result)?;
+        if cost == &Item::AIR
+            || result == &Item::AIR
+            || !(1..=ItemStack::new(1, cost).get_max_stack_size()).contains(&self.cost_count)
+            || !(1..=ItemStack::new(1, result).get_max_stack_size()).contains(&self.result_count)
+            || self.max_uses <= 0
+            || self.xp < 0
+            || !self.price_multiplier.is_finite()
+            || self.price_multiplier < 0.0
+        {
+            return None;
+        }
+        Some(DynamicVillagerTrade {
+            wants: DynamicVillagerTradeItem {
+                item: cost,
+                count: i32::from(self.cost_count),
+            },
+            wants_b: None,
+            gives: DynamicVillagerTradeItem {
+                item: result,
+                count: i32::from(self.result_count),
+            },
+            max_uses: self.max_uses,
+            xp: self.xp,
+            price_multiplier: self.price_multiplier,
+            modifier: DynamicTradeModifier::None,
+            allowed_types: Vec::new(),
+        })
+    }
+}
+
+fn append_registered_trades(trades: &mut Vec<DynamicVillagerTrade>, uncommon: bool) {
+    trades.extend(
+        REGISTERED_TRADES
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|trade| trade.uncommon == uncommon)
+            .filter_map(RegisteredWanderingTrade::resolve),
+    );
+}
+
+fn add_selling_offers(
+    offers: &mut Vec<pumpkin_protocol::java::client::play::MerchantOffer>,
+    mut trades: Vec<DynamicVillagerTrade>,
+    uncommon: bool,
+    amount: usize,
+    rng: &mut impl rand::Rng,
+) {
+    append_registered_trades(&mut trades, uncommon);
+    add_offers_from_dynamic_trades(offers, &trades, amount, rng);
+}
 
 fn add_offers_from_dynamic_trades(
     offers: &mut Vec<pumpkin_protocol::java::client::play::MerchantOffer>,
@@ -318,28 +398,48 @@ impl WanderingTraderEntity {
             .as_ref()
             .and_then(|dm| dm.get_wandering_trader_trade_set("uncommon"))
         {
-            add_offers_from_dynamic_trades(
+            add_selling_offers(
                 &mut offers,
-                &uncommon.trades,
+                uncommon.trades,
+                true,
                 uncommon.amount as usize,
                 &mut rng,
             );
         } else {
-            add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_UNCOMMON, 2, &mut rng);
+            add_selling_offers(
+                &mut offers,
+                TRADES_WANDERING_TRADER_UNCOMMON
+                    .iter()
+                    .map(DynamicVillagerTrade::from)
+                    .collect(),
+                true,
+                2,
+                &mut rng,
+            );
         }
 
         if let Some(common) = datapack_manager
             .as_ref()
             .and_then(|dm| dm.get_wandering_trader_trade_set("common"))
         {
-            add_offers_from_dynamic_trades(
+            add_selling_offers(
                 &mut offers,
-                &common.trades,
+                common.trades,
+                false,
                 common.amount as usize,
                 &mut rng,
             );
         } else {
-            add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_COMMON, 5, &mut rng);
+            add_selling_offers(
+                &mut offers,
+                TRADES_WANDERING_TRADER_COMMON
+                    .iter()
+                    .map(DynamicVillagerTrade::from)
+                    .collect(),
+                false,
+                5,
+                &mut rng,
+            );
         }
     }
 
@@ -1118,6 +1218,37 @@ impl Goal for MoveTowardsRestrictionGoal {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_trade_joins_only_its_native_pool() {
+        register_wandering_trades(vec![RegisteredWanderingTrade {
+            uncommon: false,
+            cost: "minecraft:emerald".to_owned(),
+            result: "minecraft:paper".to_owned(),
+            cost_count: 3,
+            result_count: 2,
+            max_uses: 2,
+            xp: 1,
+            price_multiplier: 0.05,
+        }]);
+        let mut common = Vec::new();
+        append_registered_trades(&mut common, false);
+        assert_eq!(common.len(), 1);
+        let mut rare = Vec::new();
+        append_registered_trades(&mut rare, true);
+        assert!(rare.is_empty());
+        let mut offers = Vec::new();
+        add_offers_from_dynamic_trades(&mut offers, &common, 1, &mut rand::rng());
+        assert_eq!(offers.len(), 1);
+        let offer = &offers[0];
+        assert_eq!(offer.base_cost_a.0.item, &Item::EMERALD);
+        assert_eq!(offer.base_cost_a.0.item_count, 3);
+        assert_eq!(offer.output.0.item, &Item::PAPER);
+        assert_eq!(offer.output.0.item_count, 2);
+        assert_eq!(offer.max_uses, 2);
+        assert_eq!(offer.xp, 1);
+        assert_eq!(offer.price_multiplier, 0.05);
+    }
 
     #[test]
     fn default_wandering_trader_despawn_delay_is_zero() {

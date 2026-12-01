@@ -111,6 +111,7 @@ pub struct Level {
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
+    pub(crate) flush_requests: SegQueue<oneshot::Sender<Result<(), String>>>,
     pub should_unload: AtomicBool,
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
     /// a manual `/save-all` still saves while this is `false`.
@@ -347,6 +348,7 @@ impl Level {
             cancel_token: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
+            flush_requests: SegQueue::new(),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
             autosave_ticks: level_config.autosave_ticks,
@@ -488,9 +490,39 @@ impl Level {
         self.write_entity_chunks(chunks_to_write).await;
 
         info!("Flushing chunk data to disk for {}...", world_id);
-        self.chunk_saver.flush_all().await;
+        if let Err(err) = self.chunk_saver.flush_all().await {
+            error!("Failed flushing chunk data: {err}");
+        }
         info!("Flushing entity data to disk for {}...", world_id);
-        self.entity_saver.flush_all().await;
+        if let Err(err) = self.entity_saver.flush_all().await {
+            error!("Failed flushing entity data: {err}");
+        }
+    }
+
+    /// Waits for the chunk scheduler and region writer to persist a manual save.
+    pub async fn save_and_flush(&self) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.flush_requests.push(tx);
+        self.level_channel.notify();
+        tokio::select! {
+            result = rx => result.map_err(|_| "Region writer stopped".to_owned())?,
+            () = self.cancel_token.cancelled() => Err("World is shutting down".to_owned()),
+        }
+    }
+
+    pub(crate) async fn flush_saved_regions(&self) -> Result<(), String> {
+        let entities = self
+            .loaded_entity_chunks
+            .iter()
+            .map(|chunk| (*chunk.key(), chunk.value().clone()))
+            .collect();
+        self.entity_saver
+            .save_chunks(&self.level_folder, entities)
+            .await
+            .map_err(|err| err.to_string())?;
+        let (chunks, entities) =
+            tokio::join!(self.chunk_saver.flush_all(), self.entity_saver.flush_all(),);
+        chunks.and(entities)
     }
 
     /// Writes region files whose saved chunks have waited long enough.
@@ -1334,6 +1366,54 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn manual_flush_persists_block_and_live_entity_chunks_before_shutdown() {
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig::default();
+        let level = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(0, 0);
+        let block_chunk = ChunkData::empty_sync(0, 0);
+        block_chunk.set_block_absolute_y(0, 64, 0, Block::STONE.default_state.id);
+        block_chunk.mark_dirty(true);
+        level.write_chunks(vec![(pos, block_chunk)]).await;
+
+        level.spawn_entity_generation(pos);
+        let entity_chunk = level.get_entity_chunk(pos).await;
+        entity_chunk.data.lock().unwrap().push(NbtCompound::new());
+        entity_chunk.mark_dirty(true);
+
+        level.save_and_flush().await.unwrap();
+
+        // A new reader must see the checkpoint while the original level is still running.
+        let reopened = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let (tx, mut rx) = mpsc::channel(1);
+        reopened
+            .chunk_saver
+            .fetch_chunks(&reopened.level_folder, &[pos], tx)
+            .await;
+        let Some(LoadedData::Loaded(saved_block)) = rx.recv().await else {
+            panic!("block chunk was not persisted");
+        };
+        assert_eq!(
+            saved_block.get_block_absolute_y(0, 64, 0),
+            Some(Block::STONE.default_state.id)
+        );
+        let saved = reopened.get_entity_chunk(pos).await;
+        assert_eq!(saved.data.lock().unwrap().len(), 1);
+        reopened.shutdown().await;
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {

@@ -181,8 +181,13 @@ pub async fn io_read_work(
 /// How often the writer checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
-pub async fn io_write_work(
-    mut recv: tokio::sync::mpsc::Receiver<Vec<(ChunkPos, Chunk)>>,
+pub(crate) enum WriteRequest {
+    Chunks(Vec<(ChunkPos, Chunk)>),
+    Flush(tokio::sync::oneshot::Sender<Result<(), String>>),
+}
+
+pub(crate) async fn io_write_work(
+    mut recv: tokio::sync::mpsc::Receiver<WriteRequest>,
     level: Arc<Level>,
     lock: IOLock,
 ) {
@@ -195,7 +200,11 @@ pub async fn io_write_work(
             last_flush = Instant::now();
         }
         let data = match received {
-            Ok(Some(data)) => data,
+            Ok(Some(WriteRequest::Chunks(data))) => data,
+            Ok(Some(WriteRequest::Flush(reply))) => {
+                let _ = reply.send(level.flush_saved_regions().await);
+                continue;
+            }
             Ok(None) => break,
             Err(_) => continue,
         };

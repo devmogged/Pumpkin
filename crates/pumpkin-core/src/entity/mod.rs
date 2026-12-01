@@ -104,6 +104,7 @@ pub mod player;
 pub mod projectile;
 pub mod projectile_deflection;
 pub mod shearable;
+pub mod sound_overrides;
 pub mod spawn_util;
 pub mod synched_entity_data;
 pub mod tnt;
@@ -1722,6 +1723,8 @@ pub struct Entity {
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
     /// Embedder collision overrides, restored from the registered type on load.
     pub native_dimensions: AtomicCell<Option<EntityDimensions>>,
+    /// Embedder sound selection, restored from the registered mob type on load.
+    pub mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
     /// Transient, world-axis-aligned attack regions relative to the entity origin.
     pub multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
     pub immovable: AtomicBool,
@@ -2039,6 +2042,7 @@ impl Entity {
             entity_dimension: AtomicCell::new(bounding_box_size),
             default_dimensions: AtomicCell::new(None),
             native_dimensions: AtomicCell::new(None),
+            mob_sounds: std::sync::OnceLock::new(),
             multipart_regions: std::sync::RwLock::new(Vec::new()),
             immovable: AtomicBool::new(false),
             pass_through_block: AtomicCell::new(None),
@@ -3752,7 +3756,11 @@ impl Entity {
             return false;
         }
         if should_sound {
-            caller.play_step_sound(pos, state);
+            if let Some(sounds) = self.mob_sounds.get() {
+                sounds.step.play(self, caller.sound_source(), 0.15, 1.0);
+            } else {
+                caller.play_step_sound(pos, state);
+            }
             if self.should_play_amethyst_step_sound(state) {
                 self.play_amethyst_step_sound(caller);
             }

@@ -3,6 +3,21 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use rustc_hash::FxHashMap;
 
+/// The Java wire registry only knows vanilla item IDs. Keep embedder item counters
+/// in the player's saved statistics without sending invalid registry references.
+pub(super) fn visible_to_java(category: i32, stat: i32) -> bool {
+    match StatisticCategory::from_i32(category) {
+        Some(
+            StatisticCategory::Crafted
+            | StatisticCategory::Used
+            | StatisticCategory::Broken
+            | StatisticCategory::PickedUp
+            | StatisticCategory::Dropped,
+        ) => (0..i32::from(pumpkin_data::item::Item::VANILLA_COUNT)).contains(&stat),
+        _ => true,
+    }
+}
+
 #[derive(Default)]
 pub struct Statistics {
     /// (Category ID, Statistic ID) -> Value
@@ -48,5 +63,29 @@ impl Statistics {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn custom_item_usage_is_distinct_and_saved_but_not_sent_as_a_vanilla_id() {
+        let custom = i32::from(Item::VANILLA_COUNT);
+        let vanilla = i32::from(Item::STICK.id);
+        let mut stats = Statistics::default();
+        stats.increment(StatisticCategory::Used, custom, 2);
+        stats.increment(StatisticCategory::Used, vanilla, 1);
+        let mut nbt = NbtCompound::new();
+        stats.write_nbt(&mut nbt);
+        let mut loaded = Statistics::default();
+        loaded.read_nbt(&nbt);
+        assert_eq!(loaded.get(StatisticCategory::Used, custom), 2);
+        assert_eq!(loaded.get(StatisticCategory::Used, vanilla), 1);
+        assert!(!visible_to_java(StatisticCategory::Used as i32, custom));
+        assert!(visible_to_java(StatisticCategory::Used as i32, vanilla));
+        assert!(visible_to_java(StatisticCategory::Custom as i32, 0));
     }
 }

@@ -351,25 +351,30 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
     }
 
-    async fn flush_entries(&self, sync: bool, only_due: bool) {
+    async fn flush_entries(&self, sync: bool, only_due: bool) -> Result<(), String> {
         let entries = self.entries();
-        join_all(entries.iter().map(|entry| async {
-            if let Err(err) = entry.save_pending(self.config.clone()).await {
-                error!("Failed saving pending chunks: {err}");
-            }
-        }))
+        let pending = join_all(
+            entries
+                .iter()
+                .map(|entry| entry.save_pending(self.config.clone())),
+        )
         .await;
         let result = run_blocking(move || {
+            let mut result = Ok(());
             for entry in entries {
                 if let Err(err) = entry.flush(sync, only_due) {
                     error!("Failed writing region file: {err}");
+                    result = Err(err.to_string());
                 }
             }
+            result
         })
         .await;
-        if result.is_err() {
-            error!("Region flush task failed");
-        }
+        let flushed = result.map_err(|_| "Region flush task failed".to_owned())?;
+        pending
+            .into_iter()
+            .find_map(Result::err)
+            .map_or(flushed, |err| Err(err.to_string()))
     }
 }
 
@@ -530,13 +535,16 @@ where
     }
 
     async fn flush_due(&self) {
-        self.flush_entries(false, true).await;
+        if let Err(err) = self.flush_entries(false, true).await {
+            error!("Failed flushing due regions: {err}");
+        }
         self.evict();
     }
 
-    async fn flush_all(&self) {
-        self.flush_entries(true, false).await;
+    async fn flush_all(&self) -> Result<(), String> {
+        let result = self.flush_entries(true, false).await;
         self.evict();
+        result
     }
 
     async fn is_chunk_generated(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
@@ -716,7 +724,7 @@ where
         }
     }
 
-    async fn flush_all(&self) {
+    async fn flush_all(&self) -> Result<(), String> {
         match self {
             Self::Linear(io) => io.flush_all().await,
             Self::Anvil(io) => io.flush_all().await,
@@ -847,7 +855,7 @@ mod tests {
             vec![entity.clone()]
         );
         drop(chunk);
-        manager.flush_all().await;
+        manager.flush_all().await.unwrap();
 
         let reopened = AnvilRegion::open(&entities.join("r.0.0.mca"), Vector2::new(0, 0)).unwrap();
         let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
@@ -919,7 +927,7 @@ mod tests {
         assert!(chunks[1].is_dirty());
         chunks[1].fail.store(false, Ordering::Relaxed);
         drop(chunks);
-        manager.flush_all().await;
+        manager.flush_all().await.unwrap();
         let region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
         assert!(region.read_chunk(1).unwrap().is_some());
     }

@@ -851,6 +851,20 @@ impl BlockRegistry {
         else {
             return Ok(None);
         };
+        let portable = held_stack
+            .as_ref()
+            .filter(|stack| crate::block::entities::portable::has_marker(stack));
+        let portable_expected = if portable.is_some() {
+            let Some(state) = world.get_block_state_id_if_loaded(&final_block_pos) else {
+                return Ok(None);
+            };
+            if !can_replace_with_other_block(Block::from_state_id(state), state.to_state()) {
+                return Ok(None);
+            }
+            Some(state)
+        } else {
+            None
+        };
 
         if world.is_in_spawn_protection(player, &final_block_pos) {
             player.send_system_message(&pumpkin_util::text::TextComponent::translate_cross(
@@ -965,8 +979,18 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        let _replaced_id =
+        if let (Some(stack), Some(expected)) = (portable, portable_expected) {
+            let Some(saved) =
+                crate::block::entities::portable::placement_data(stack, new_state, final_block_pos)
+            else {
+                return Ok(None);
+            };
+            if !world.place_portable_content_entity(&final_block_pos, expected, new_state, &saved) {
+                return Ok(None);
+            }
+        } else {
             world.set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL);
+        }
 
         world.play_bedrock_level_sound(
             "place",
@@ -975,6 +999,7 @@ impl BlockRegistry {
         );
 
         if let Some(ref stack) = held_stack
+            && portable_expected.is_none()
             && placed_block.default_state.has_block_entity()
         {
             if let Some(block_entity_data) =
