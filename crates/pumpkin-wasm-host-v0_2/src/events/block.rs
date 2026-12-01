@@ -150,7 +150,6 @@ impl ToFromWasmEvent for BlockBreakEvent {
         self.exp = data.exp;
         self.drop = data.should_drop;
         self.cancelled = data.cancelled;
-        }
     }
 }
 
