@@ -114,7 +114,7 @@ impl JavaClient {
                             let mut stack = player.inventory().get_stack_in_hand(hand);
                             let before = stack.clone();
                             let native_interaction =
-                                event.target.interact_with_hand(player, &mut stack, hand);
+                                event.target.interact_with_hand_at(player, &mut stack, hand, event.target_position);
                             let mut interacted = native_interaction
                                 .unwrap_or_else(|| event.target.interact(player, &mut stack));
                             let item_id = before.item.id;
