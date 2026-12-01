@@ -7971,6 +7971,77 @@ impl World {
         true
     }
 
+    /// Publish a portable custom block and its saved entity together, before placement callbacks.
+    pub fn place_portable_content_entity(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        expected: BlockStateId,
+        destination: BlockStateId,
+        saved: &NbtCompound,
+    ) -> bool {
+        use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
+
+        if expected == destination
+            || expected.to_state().has_block_entity()
+            || !self.is_in_build_limit(*pos)
+            || pumpkin_data::content::state(destination.as_u32()).is_none()
+        {
+            return false;
+        }
+        let Some(prototype) = create_block_entity_for_state(destination, *pos) else {
+            return false;
+        };
+        if saved.get_string("id") != Some(prototype.resource_location())
+            || saved.get_int("x") != Some(pos.0.x)
+            || saved.get_int("y") != Some(pos.0.y)
+            || saved.get_int("z") != Some(pos.0.z)
+        {
+            return false;
+        }
+        let Some(next) = block_entity_from_nbt(saved) else {
+            return false;
+        };
+        if let Some(weak) = self.weak_self() {
+            next.set_world(weak);
+        }
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        let committed = self
+            .level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                let mut pending = chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut entities = self.block_entities.entry(chunk_pos).or_default();
+                if pending.contains_key(pos) || entities.contains_key(pos) {
+                    return false;
+                }
+                if chunk
+                    .set_block_absolute_y_if(
+                        relative.x as usize,
+                        relative.y,
+                        relative.z as usize,
+                        destination,
+                        |current| current == expected,
+                    )
+                    .is_none()
+                {
+                    return false;
+                }
+                entities.insert(*pos, next.clone());
+                pending.insert(*pos, saved.clone());
+                self.custom_block_entity_data.remove(pos);
+                chunk.mark_dirty(true);
+                true
+            })
+            .unwrap_or(false);
+        if !committed {
+            return false;
+        }
+        self.on_block_state_set(pos, expected, destination, BlockFlags::NOTIFY_ALL, true);
+        true
+    }
+
     /// Like [`Self::get_block_entity_nbt`], for a caller already inside `read_chunk_sync`
     /// of the chunk holding `block_pos`. Reading that chunk again could deadlock.
     pub fn get_block_entity_nbt_in_chunk(
