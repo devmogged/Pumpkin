@@ -24,6 +24,7 @@ const PARTNER_RANGE: f64 = 8.0;
 pub struct EmbedderBreeding {
     pub kind: fn(&dyn EntityBase) -> Option<String>,
     pub create: fn(&Arc<World>, &str, Vector3<f64>) -> Option<Arc<dyn EntityBase>>,
+    pub initialize: fn(&Arc<World>, &dyn EntityBase, &dyn EntityBase, &dyn EntityBase),
 }
 
 static EMBEDDER_BREEDING: OnceLock<EmbedderBreeding> = OnceLock::new();
@@ -164,6 +165,12 @@ impl BreedGoal {
             mate.set_breeding_cooldown(6000);
             return;
         };
+
+        if let (Some(hooks), Some(_), Some(baby)) =
+            (EMBEDDER_BREEDING.get(), kind.as_ref(), baby.as_ref())
+        {
+            (hooks.initialize)(&world_full, mob, mate, baby.as_ref());
+        }
 
         // Both parents' online breeders, vanilla's love causes.
         let online = |uuid: &Uuid| world.get_player_by_uuid(*uuid).is_some();
