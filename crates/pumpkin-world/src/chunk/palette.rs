@@ -1073,9 +1073,9 @@ impl BlockPalette {
 
         match self {
             Self::Homogeneous(id) => {
-                if id.as_u32() <= u32::from(u16::MAX) {
+                if let Ok(narrow) = u16::try_from(id.as_u32()) {
                     out.put_u8(0);
-                    out.put_u16(id.as_u16());
+                    out.put_u16(narrow);
                 } else {
                     out.put_u8(3);
                     out.put_u32(id.as_u32());
@@ -1458,6 +1458,7 @@ mod tests {
             content::{BlockDefinition, Registry, StateDefinition},
             item::Item,
         };
+        use std::collections::BTreeMap;
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("registry.dat");
         std::fs::write(
@@ -1477,7 +1478,7 @@ mod tests {
                 fire: None,
                 states: vec![StateDefinition {
                     random_ticks: false,
-                    properties: Default::default(),
+                    properties: BTreeMap::default(),
                     physical: Block::STONE.default_state,
                     luminance: None,
                     carrier,
@@ -1540,7 +1541,11 @@ mod tests {
             [vec![0], carrier.as_u16().to_be_bytes().to_vec()].concat()
         );
 
-        // Exercise the actual chunk codecs as well as the palette representation.
+        verify_wide_chunk_codecs(wide)
+    }
+
+    // Exercise the actual chunk codecs as well as the palette representation.
+    fn verify_wide_chunk_codecs(wide: BlockStateId) -> Result<(), Box<dyn std::error::Error>> {
         use crate::chunk::ChunkData;
         use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
         use pumpkin_util::math::vector2::Vector2;

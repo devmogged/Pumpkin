@@ -167,12 +167,12 @@ pub(crate) enum GenerationBlockMap {
 }
 
 impl GenerationBlockMap {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self::Compact(Vec::new())
     }
 
     #[inline]
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         match self {
             Self::Compact(cells) => cells.len(),
             Self::Wide(cells) => cells.len(),
@@ -556,10 +556,12 @@ impl ProtoChunk {
                 // The ocean floor heightmap is not saved, so take the highest block that
                 // blocks movement.
                 let ocean_floor = (0..populated_height).rev().find(|&local_y| {
-                    let state_id = proto_chunk
+                    let Some(state_id) = proto_chunk
                         .flat_block_map
                         .get(Self::local_pos_to_block_index(x, local_y, z))
-                        .unwrap();
+                    else {
+                        return false;
+                    };
                     if state_id == BlockStateId::AIR {
                         return false;
                     }

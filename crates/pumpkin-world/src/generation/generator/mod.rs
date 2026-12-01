@@ -320,22 +320,7 @@ impl VanillaGenerator {
         }
 
         let possible_biomes = biome_supplier.possible_biomes();
-        let uniform_carvers = {
-            let mut iter = possible_biomes
-                .iter()
-                .filter_map(|&id| pumpkin_data::chunk::Biome::from_id(id as u8).map(|b| b.carvers));
-            iter.next().map_or(Some(&[][..]), |first| {
-                iter.all(|carvers| {
-                    std::ptr::eq(first, carvers)
-                        || (first.len() == carvers.len()
-                            && first
-                                .iter()
-                                .zip(carvers.iter())
-                                .all(|(&a, &b)| std::ptr::eq(a, b)))
-                })
-                .then_some(first)
-            })
-        };
+        let uniform_carvers = Self::uniform_carvers_for(&possible_biomes);
         let disabled = DISABLED_STRUCTURE_SETS
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -391,6 +376,25 @@ impl VanillaGenerator {
             ),
             possible_biomes,
         }
+    }
+
+    fn uniform_carvers_for(
+        possible_biomes: &FxHashSet<u16>,
+    ) -> Option<&'static [&'static pumpkin_data::carver::CarverConfig]> {
+        let mut iter = possible_biomes
+            .iter()
+            .filter_map(|&id| pumpkin_data::chunk::Biome::from_id(id as u8).map(|b| b.carvers));
+        iter.next().map_or(Some(&[][..]), |first| {
+            iter.all(|carvers| {
+                std::ptr::eq(first, carvers)
+                    || (first.len() == carvers.len()
+                        && first
+                            .iter()
+                            .zip(carvers.iter())
+                            .all(|(&a, &b)| std::ptr::eq(a, b)))
+            })
+            .then_some(first)
+        })
     }
 }
 

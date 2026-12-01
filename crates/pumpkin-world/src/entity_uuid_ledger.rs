@@ -76,7 +76,7 @@ impl Ledger {
             match format {
                 RegionFormat::Anvil => ledger.scan_region::<AnvilRegion>(&entry.path(), region)?,
                 RegionFormat::Linear => {
-                    ledger.scan_region::<LinearV2File>(&entry.path(), region)?
+                    ledger.scan_region::<LinearV2File>(&entry.path(), region)?;
                 }
                 RegionFormat::Pump => ledger.scan_region::<PumpFile>(&entry.path(), region)?,
             }
@@ -125,7 +125,7 @@ fn decrement(counts: &mut FxHashMap<Uuid, usize>, id: Uuid) {
     }
 }
 
-pub(crate) struct EntityUuidLedger(Mutex<Ledger>);
+pub struct EntityUuidLedger(Mutex<Ledger>);
 
 impl EntityUuidLedger {
     pub(crate) fn open(folder: &Path) -> Self {
@@ -161,7 +161,7 @@ impl EntityUuidLedger {
     /// None means absence cannot be established while indexing or unloading.
     /// Multiple locations are returned intact so callers reject ambiguous identity.
     pub(crate) fn dormant_locations(&self, id: Uuid) -> Option<Vec<Vector2<i32>>> {
-        self.locations(id, || ()).map(|(_, dormant)| dormant)
+        self.locations(id, || ()).map(|((), dormant)| dormant)
     }
 
     pub(crate) fn locations<T>(
