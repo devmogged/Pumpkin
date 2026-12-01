@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
 };
 
@@ -40,6 +40,14 @@ const EGG_LAY_TIME: std::ops::Range<i32> = 6000..12000;
 const CHICKEN_JOCKEY_EXPERIENCE_REWARD: u32 = 10;
 
 const CHICKEN_LAY_LOOT_TABLE: &str = "minecraft:gameplay/chicken_lay";
+
+/// Resolve an optional per-entity replacement for the chicken laying loot table.
+pub type EggLayTable = fn(&dyn EntityBase) -> Option<String>;
+static EGG_LAY_TABLE: OnceLock<EggLayTable> = OnceLock::new();
+
+pub fn install_embedder_egg_lay_table(callback: EggLayTable) -> bool {
+    EGG_LAY_TABLE.set(callback).is_ok()
+}
 
 /// Represents a Chicken, a passive mob that lays eggs and is immune to fall damage.
 ///
@@ -109,9 +117,14 @@ impl ChickenEntity {
 
     fn lay_egg(&self) -> bool {
         let entity = self.get_entity();
-        drop_from_gift_loot_table(self, CHICKEN_LAY_LOOT_TABLE, |stack| {
-            entity.spawn_at_location(stack);
-        })
+        let custom = EGG_LAY_TABLE.get().and_then(|callback| callback(self));
+        drop_from_gift_loot_table(
+            self,
+            custom.as_deref().unwrap_or(CHICKEN_LAY_LOOT_TABLE),
+            |stack| {
+                entity.spawn_at_location(stack);
+            },
+        )
     }
 
     fn variant_name(&self) -> String {
