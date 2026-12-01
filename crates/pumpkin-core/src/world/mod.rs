@@ -22,7 +22,9 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
+mod block_checkpoint;
 pub mod brightness;
+pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
 pub mod chunker;
 pub mod container_conversion;
 mod entity_index;
@@ -253,6 +255,10 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     // Serialize durable entity publication with activation and chunk snapshots.
     entity_checkpoint_gate: tokio::sync::Mutex<()>,
+    // Ordinary block mutations take shared ownership. The journal adapter
+    // only tries exclusive ownership, so nested vanilla callbacks never
+    // wait behind a queued writer while holding a shared guard.
+    block_checkpoint_gate: RwLock<()>,
     multipart_entities: DashMap<i32, Weak<dyn EntityBase>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
@@ -497,6 +503,7 @@ impl World {
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_checkpoint_gate: tokio::sync::Mutex::new(()),
+            block_checkpoint_gate: RwLock::new(()),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
@@ -988,6 +995,7 @@ impl World {
 
     /// Copies live block entities into the pending NBT alongside the saved block states.
     fn snapshot_block_entities(&self, chunk: &ChunkData) {
+        let _mutation = self.block_mutation();
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         let Some(block_entities) = self
             .block_entities
@@ -6627,6 +6635,7 @@ impl World {
         block_state_id: BlockStateId,
         flags: BlockFlags,
     ) -> BlockStateId {
+        let _mutation = self.block_mutation();
         if !self.is_in_build_limit(*position) {
             return Block::AIR.default_state.id;
         }
@@ -6652,6 +6661,7 @@ impl World {
         flags: BlockFlags,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
+        let _mutation = self.block_mutation();
         if !self.is_in_build_limit(*position) {
             return None;
         }
@@ -6883,6 +6893,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
+        let _mutation = self.block_mutation();
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -7929,6 +7940,7 @@ impl World {
         pos: BlockPos,
         tag: &NbtCompound,
     ) -> Option<bool> {
+        let _mutation = self.block_mutation();
         let existing = self.get_block_entity(&pos)?;
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
@@ -8211,6 +8223,7 @@ impl World {
         replacement: &NbtCompound,
         prepare: impl Fn() -> Option<T>,
     ) -> Option<T> {
+        let _mutation = self.block_mutation();
         use crate::block::entities::content::ContentBlockEntity;
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         self.level
@@ -8272,6 +8285,7 @@ impl World {
         destination: BlockStateId,
         replacement: Option<&NbtCompound>,
     ) -> bool {
+        let _mutation = self.block_mutation();
         use crate::block::entities::content::ContentBlockEntity;
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
 
@@ -8379,6 +8393,7 @@ impl World {
         destination: BlockStateId,
         saved: &NbtCompound,
     ) -> bool {
+        let _mutation = self.block_mutation();
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
 
         if expected == destination
@@ -8476,6 +8491,7 @@ impl World {
     }
 
     pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
+        let _mutation = self.block_mutation();
         let chunk_pos = block_pos.chunk_position();
         if let Some(entity) = self
             .block_entities
@@ -8623,6 +8639,7 @@ impl World {
     // after the conditional insertion.
     #[allow(clippy::needless_pass_by_value)]
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        let _mutation = self.block_mutation();
         if let Some(weak) = self.weak_self() {
             block_entity.set_world(weak);
         }
@@ -8677,6 +8694,7 @@ impl World {
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
+        let _mutation = self.block_mutation();
         if self
             .level
             .read_chunk_sync(&block_pos.chunk_position(), |chunk| {
@@ -8695,6 +8713,7 @@ impl World {
     }
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
+        let _mutation = self.block_mutation();
         let chunk_pos = block_pos.chunk_position();
         // The NBT copy also serves lazy loading; leaving it revives removed entities.
         let remove_live = || {
@@ -8820,6 +8839,7 @@ impl World {
     }
 
     pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+        let _mutation = self.block_mutation();
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
         // An old entity's tick may finish after a replacement. Do not
@@ -9515,6 +9535,7 @@ impl World {
         key: &str,
         value: pumpkin_nbt::tag::NbtTag,
     ) {
+        let _mutation = self.block_mutation();
         let mut entry = self.custom_block_entity_data.entry(*pos).or_default();
         let mut namespace_data = entry
             .child_tags
@@ -9580,6 +9601,7 @@ impl World {
     }
 
     pub fn remove_block_entity_custom_data(&self, pos: &BlockPos, namespace: &str, key: &str) {
+        let _mutation = self.block_mutation();
         if let Some(mut entry) = self.custom_block_entity_data.get_mut(pos) {
             let Some(pumpkin_nbt::tag::NbtTag::Compound(mut namespace_data)) =
                 entry.child_tags.remove(namespace)
