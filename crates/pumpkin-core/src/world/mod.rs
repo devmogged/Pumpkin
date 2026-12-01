@@ -5652,6 +5652,71 @@ impl World {
             .map_err(|err| err.to_string())
     }
 
+    /// Read a root record after flushing its active chunk under the lifecycle
+    /// gate. The caller retains both the gate and the entity mutation fence.
+    pub fn checkpointed_entity_record(
+        &self,
+        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+    ) -> Option<NbtCompound> {
+        let chunk = self.level.get_entity_chunk_sync(&pos)?;
+        if !chunk.live.load(Ordering::Acquire) {
+            return None;
+        }
+        let data = chunk.data.lock().ok()?;
+        let mut records = data
+            .iter()
+            .filter(|record| record.get_uuid("UUID") == Some(id));
+        let record = records.next()?;
+        if records.next().is_some() || entity_record_chunk(record) != Some(pos) {
+            return None;
+        }
+        Some(record.clone())
+    }
+
+    /// Persist an exact replacement of a checkpointed live root record.
+    /// The caller must publish the corresponding live state before releasing
+    /// the fences; after a write failure the committed journal must be replayed
+    /// at startup, never retried as a new gameplay operation.
+    pub async fn replace_checkpointed_entity_record(
+        &self,
+        gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+        before: &NbtCompound,
+        after: &NbtCompound,
+    ) -> Result<(), String> {
+        if self.checkpointed_entity_record(gate, pos, id).as_ref() != Some(before)
+            || after.get_uuid("UUID") != Some(id)
+            || entity_record_chunk(after) != Some(pos)
+            || before.get_string("id") != after.get_string("id")
+            || [before, after].iter().any(|record| {
+                record
+                    .get_list("Passengers")
+                    .is_some_and(|list| !list.is_empty())
+            })
+        {
+            return Err("stale or unsupported live entity record".into());
+        }
+        let chunk = self
+            .level
+            .get_entity_chunk_sync(&pos)
+            .ok_or_else(|| "missing checkpoint chunk".to_owned())?;
+        {
+            let mut data = chunk
+                .data
+                .lock()
+                .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
+            replace_root_record(&mut data, id, Some(before), Some(after))?;
+            chunk.mark_dirty(true);
+        }
+        self.level
+            .write_entity_chunk_durable(pos, chunk)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
     /// Apply a startup journal edit to a dormant chunk. Never overwrite a
     /// different image, instantiate an entity, or manufacture a missing
     /// identity when the index is incomplete.
