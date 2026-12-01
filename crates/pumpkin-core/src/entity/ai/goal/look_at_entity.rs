@@ -179,14 +179,8 @@ impl Goal for LookAtEntityGoal {
 
         let mob_entity = mob.get_mob_entity();
 
-        {
-            let mob_target = mob_entity
-                .target
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if mob_target.is_some() {
-                self.target.clone_from(&mob_target);
-            }
+        if let Some(mob_target) = mob_entity.raw_target() {
+            self.target = Some(mob_target);
         }
 
         let entity = &mob_entity.living_entity.entity;

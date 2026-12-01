@@ -19,6 +19,7 @@ struct GoalSlot {
 struct RegisteredGoal {
     type_id: TypeId,
     debug_key: Option<u64>,
+    managed: bool,
     priority: u8,
     registered: AtomicBool,
     running: AtomicBool,
@@ -139,11 +140,21 @@ pub struct GoalSelector {
 
 impl GoalSelector {
     pub fn add_goal<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
+        self.add_registration(priority, goal, false);
+    }
+
+    /// Register a goal owned by an external mod rather than the native carrier.
+    pub fn add_managed_goal<G: Goal + 'static>(&self, priority: u8, goal: Box<G>) {
+        self.add_registration(priority, goal, true);
+    }
+
+    fn add_registration<G: Goal + 'static>(&self, priority: u8, goal: Box<G>, managed: bool) {
         let debug_key = goal.debug_key();
         let goal = PrioritizedGoal::new(TypeId::of::<G>(), priority, goal);
         Arc::make_mut(&mut Self::lock(self).goals).push(Arc::new(RegisteredGoal {
             type_id: goal.type_id,
             debug_key,
+            managed,
             priority,
             registered: AtomicBool::new(true),
             running: AtomicBool::new(false),
@@ -170,6 +181,34 @@ impl GoalSelector {
         for entry in self.retire_matching(|_| true) {
             entry.finish_retirement(mob);
         }
+    }
+
+    /// Retire registrations of this native goal type, optionally at one priority.
+    pub fn remove_native_goal<G: Goal + 'static>(
+        &self,
+        mob: &dyn Mob,
+        priority: Option<u8>,
+    ) -> usize {
+        let retired = self.retire_matching(|entry| {
+            !entry.managed
+                && entry.type_id == TypeId::of::<G>()
+                && priority.is_none_or(|priority| entry.priority == priority)
+        });
+        let count = retired.len();
+        for entry in retired {
+            entry.finish_retirement(mob);
+        }
+        count
+    }
+
+    /// Clear carrier goals while preserving registered mod goals.
+    pub fn clear_native_goals(&self, mob: &dyn Mob) -> usize {
+        let retired = self.retire_matching(|entry| !entry.managed);
+        let count = retired.len();
+        for entry in retired {
+            entry.finish_retirement(mob);
+        }
+        count
     }
 
     /// Copies registered mod goal states without borrowing or invoking their callbacks.
@@ -585,6 +624,43 @@ mod tests {
         fn controls(&self) -> Controls {
             Controls::MOVE
         }
+    }
+
+    struct KeyedGoal;
+
+    impl Goal for KeyedGoal {
+        fn debug_key(&self) -> Option<u64> {
+            Some(42)
+        }
+    }
+
+    #[tokio::test]
+    async fn selective_native_removal_keeps_other_priorities_and_mod_goals()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (world, mob) = probe(&folder);
+        let first = Arc::new(Counts::default());
+        let second = Arc::new(Counts::default());
+        mob.0.add_goal(1, count_goal(first.clone()));
+        mob.0.add_goal(2, count_goal(second.clone()));
+        mob.0
+            .goals_selector
+            .add_managed_goal(3, Box::new(KeyedGoal));
+        mob.0.server_ai_step(&mob, &mob);
+        assert_eq!(
+            mob.0
+                .goals_selector
+                .remove_native_goal::<CountGoal>(&mob, Some(1)),
+            1
+        );
+        assert_eq!(first.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(second.stops.load(Ordering::Relaxed), 0);
+        assert_eq!(mob.0.goals_selector.clear_native_goals(&mob), 1);
+        assert_eq!(second.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(mob.0.goals_selector.debug_goals().len(), 1);
+        assert_eq!(mob.0.goals_selector.debug_goals()[0].0, 42);
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
