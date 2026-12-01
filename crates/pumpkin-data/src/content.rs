@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Block, BlockId, BlockState, BlockStateId, Property,
-    block_properties::{BlockProperties, ScaffoldingLikeProperties},
+    block_properties::{BlockProperties, OakFenceLikeProperties, ScaffoldingLikeProperties},
     block_state::HAS_ANALOG_OUTPUT_SIGNAL,
     data_component::DataComponent,
     data_component_impl::DataComponentImpl,
@@ -57,6 +57,27 @@ pub struct StateDefinition {
     pub shape: Vec<BoundingBox>,
 }
 
+/// Recognize a pane state from its physical template, independently of its wire carrier.
+#[must_use]
+pub fn pane_state_template(
+    physical: BlockStateId,
+    properties: &BTreeMap<String, String>,
+    shape_empty: bool,
+) -> bool {
+    let template = physical.to_block();
+    (template == &Block::GLASS_PANE || template == &Block::COPPER_BARS)
+        && shape_empty
+        && properties.len() == 5
+        && OakFenceLikeProperties::from_state_id(physical)
+            .to_props()
+            .iter()
+            .all(|prop| {
+                properties
+                    .get(prop.key_str())
+                    .is_some_and(|value| value == prop.value_str())
+            })
+}
+
 /// Explicit physics independent of the vanilla state used as a template.
 #[derive(Clone, Copy, Debug)]
 pub struct BlockPhysics {
@@ -84,6 +105,7 @@ pub struct StateEntry {
     pub carrier: BlockStateId,
     pub block_display_carrier: Option<BlockStateId>,
     pub scaffolding: Option<ScaffoldingLikeProperties>,
+    pub pane: bool,
     pub properties: BTreeMap<String, String>,
     pub entity: Option<&'static str>,
     pub shape: Vec<BoundingBox>,
@@ -324,6 +346,14 @@ impl Registry {
                     display_name: Box::leak(def.display_name.clone().into_boxed_str()),
                 },
             );
+            let pane = def.states.len() == Block::GLASS_PANE.states.len()
+                && def.states.iter().all(|state| {
+                    pane_state_template(
+                        state.physical.id,
+                        &state.properties,
+                        state.shape.is_empty(),
+                    )
+                });
             for ((state, definition), comparator_output) in
                 states.iter().zip(&def.states).zip(outputs)
             {
@@ -339,6 +369,7 @@ impl Registry {
                             .then(|| {
                                 ScaffoldingLikeProperties::from_state_id(definition.physical.id)
                             }),
+                        pane,
                         properties: definition.properties.clone(),
                         entity,
                         shape: definition.shape.clone(),

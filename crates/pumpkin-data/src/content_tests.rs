@@ -108,6 +108,53 @@ fn definition(name: &str) -> BlockDefinition {
 }
 
 #[test]
+fn pane_family_uses_physical_templates_not_wire_carriers() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::block_properties::{BlockProperties, OakFenceLikeProperties};
+    let world = tempfile::tempdir()?;
+    let file = world.path().join("registry.dat");
+    let mut pane = definition("test:paper_pane");
+    pane.states = Block::GLASS_PANE
+        .states
+        .iter()
+        .map(|physical| StateDefinition {
+            properties: OakFenceLikeProperties::from_state_id(physical.id)
+                .to_props()
+                .iter()
+                .map(|prop| (prop.key_str().to_owned(), prop.value_str().to_owned()))
+                .collect(),
+            physical,
+            random_ticks: false,
+            carrier: Block::NOTE_BLOCK.default_state.id,
+            carrier_replacement: None,
+            shape: Vec::new(),
+        })
+        .collect();
+    let mut nonpane = definition("test:nonpane");
+    nonpane.states[0].carrier = Block::GLASS_PANE.default_state.id;
+    let mut partial = definition("test:partial");
+    let first = &pane.states[0];
+    partial.states[0].physical = first.physical;
+    partial.states[0].properties = first.properties.clone();
+    let registry = Registry::open(&file, &[pane, nonpane, partial], &[])?;
+    let pane = registry.block("test:paper_pane").ok_or("missing pane")?;
+    assert!(pane.states.iter().all(|state| {
+        registry
+            .state(state.id.as_u32())
+            .is_some_and(|entry| entry.pane)
+    }));
+    for name in ["test:nonpane", "test:partial"] {
+        let block = registry.block(name).ok_or("missing negative control")?;
+        assert!(
+            registry
+                .state(block.default_state.id.as_u32())
+                .is_some_and(|entry| !entry.pane)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn std::error::Error>>
 {
     use crate::{Property, PropertyKey};

@@ -80,6 +80,8 @@ fn attaches_to(block: &Block, state: &BlockState, neighbor: &Block, side: BlockD
         || neighbor == block
         || neighbor.has_tag(&tag::Block::MINECRAFT_BARS)
         || neighbor.has_tag(&tag::Block::C_GLASS_PANES)
+        || (!state.id.is_vanilla()
+            && pumpkin_data::content::state(state.id.as_u32()).is_some_and(|entry| entry.pane))
         || neighbor.has_tag(&tag::Block::MINECRAFT_WALLS)
 }
 
