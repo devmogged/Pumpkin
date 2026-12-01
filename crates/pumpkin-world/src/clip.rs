@@ -1,6 +1,7 @@
+use pumpkin_data::block_properties::{BlockProperties, FacingHopper, HopperLikeProperties};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Block, BlockDirection, BlockState};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
 use crate::world::BlockAccessor;
@@ -350,6 +351,109 @@ pub fn clip(accessor: &(impl BlockAccessor + ?Sized), context: &ClipContext) -> 
         };
         BlockHitResult::miss(to, miss_dir, BlockPos::floored_v(to))
     })
+}
+
+/// Vanilla VoxelShape.clip: probe slightly into the ray for an inside hit,
+/// otherwise intersect only entry faces strictly before the endpoint.
+fn clip_selection(
+    shapes: impl Iterator<Item = BoundingBox>,
+    pos: &BlockPos,
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+) -> Option<BlockHitResult> {
+    let delta = to - from;
+    if delta.length_squared() < 1.0e-7 {
+        return None;
+    }
+    let origin = pos.0.to_f64();
+    let probe = from + delta * 0.001;
+    let start = [from.x, from.y, from.z];
+    let step = [delta.x, delta.y, delta.z];
+    let mut nearest = 1.0;
+    let mut face = None;
+    for shape in shapes {
+        if shape.contains(probe - origin) {
+            return Some(BlockHitResult::hit(
+                probe,
+                BlockDirection::get_nearest(delta.x, delta.y, delta.z).opposite(),
+                *pos,
+                true,
+            ));
+        }
+        let min = shape.min + origin;
+        let max = shape.max + origin;
+        let min = [min.x, min.y, min.z];
+        let max = [max.x, max.y, max.z];
+        for axis in 0..3 {
+            let (plane, direction) = match (axis, step[axis]) {
+                (0, d) if d > 1.0e-7 => (min[0], BlockDirection::West),
+                (0, d) if d < -1.0e-7 => (max[0], BlockDirection::East),
+                (1, d) if d > 1.0e-7 => (min[1], BlockDirection::Down),
+                (1, d) if d < -1.0e-7 => (max[1], BlockDirection::Up),
+                (2, d) if d > 1.0e-7 => (min[2], BlockDirection::North),
+                (2, d) if d < -1.0e-7 => (max[2], BlockDirection::South),
+                _ => continue,
+            };
+            let t = (plane - start[axis]) / step[axis];
+            if t <= 0.0 || t >= nearest {
+                continue;
+            }
+            if (0..3).filter(|&i| i != axis).all(|i| {
+                let p = start[i] + t * step[i];
+                min[i] - 1.0e-7 < p && p < max[i] + 1.0e-7
+            }) {
+                nearest = t;
+                face = Some(direction);
+            }
+        }
+    }
+    face.map(|face| BlockHitResult::hit(from + delta * nearest, face, *pos, false))
+}
+
+/// Vanilla block interaction shapes. These may override the face of an
+/// existing outline hit, but cannot introduce a hit or change its location.
+fn interaction_boxes(state: &BlockState) -> [Option<BoundingBox>; 2] {
+    let bounds = |min, max| Some(BoundingBox::new_array(min, max));
+    match state.id.to_block().id {
+        BlockId::COMPOSTER | BlockId::SCAFFOLDING => [bounds([0.0; 3], [1.0; 3]), None],
+        BlockId::CAULDRON
+        | BlockId::WATER_CAULDRON
+        | BlockId::LAVA_CAULDRON
+        | BlockId::POWDER_SNOW_CAULDRON => {
+            [bounds([0.125, 0.25, 0.125], [0.875, 1.0, 0.875]), None]
+        }
+        BlockId::HOPPER => {
+            let outlet = match HopperLikeProperties::from_state_id(state.id).facing {
+                FacingHopper::Down => None,
+                FacingHopper::North => bounds([0.375, 0.5, 0.0], [0.625, 0.625, 0.25]),
+                FacingHopper::South => bounds([0.375, 0.5, 0.75], [0.625, 0.625, 1.0]),
+                FacingHopper::West => bounds([0.0, 0.5, 0.375], [0.25, 0.625, 0.625]),
+                FacingHopper::East => bounds([0.75, 0.5, 0.375], [1.0, 0.625, 0.625]),
+            };
+            [bounds([0.125, 0.6875, 0.125], [0.875, 1.0, 0.875]), outlet]
+        }
+        _ => [None, None],
+    }
+}
+
+/// Vanilla BlockGetter.clipWithInteractionOverride using an empty selection context.
+pub fn clip_outline_with_interaction_override(
+    state: &BlockState,
+    pos: &BlockPos,
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+) -> Option<BlockHitResult> {
+    let mut hit = clip_selection(state.get_block_selection_shapes_at(pos), pos, from, to)?;
+    if let Some(override_hit) = clip_selection(
+        interaction_boxes(state).into_iter().flatten(),
+        pos,
+        from,
+        to,
+    ) && (override_hit.location - from).length_squared() < (hit.location - from).length_squared()
+    {
+        hit.direction = override_hit.direction;
+    }
+    Some(hit)
 }
 
 pub fn traverse_blocks<T>(
