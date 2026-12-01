@@ -76,6 +76,29 @@ pub fn set_crafting_finisher(finisher: CraftingFinisher) -> bool {
     CRAFTING_FINISHER.set(finisher).is_ok()
 }
 
+/// Apply a registered finisher to a matched smithing transform. Smithing consumes
+/// one of each input and has no per-slot remainder support.
+pub(crate) fn finish_smithing(
+    id: &str,
+    grid: &[ItemStack; 3],
+    stack: ItemStack,
+) -> Option<ItemStack> {
+    let Some(finisher) = CRAFTING_FINISHER.get() else {
+        return Some(stack);
+    };
+    let mut result = RecipeResult::from_stack(stack, None);
+    if !finisher(id, grid, &mut result)
+        || result
+            .remaining_items
+            .as_ref()
+            .is_some_and(|slots| slots.iter().any(Option::is_some))
+    {
+        return None;
+    }
+    let output = result.to_item_stack();
+    (!output.is_empty() && output.item_count <= output.get_max_stack_size()).then_some(output)
+}
+
 fn finish_dynamic(
     recipe: &OwnedCraftingRecipe,
     inventory: &dyn RecipeInputInventory,
