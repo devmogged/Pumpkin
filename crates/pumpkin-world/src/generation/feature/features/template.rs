@@ -118,6 +118,9 @@ mod tests {
             self.0.insert((pos.x, pos.y, pos.z));
         }
         fn add_block_entity(&mut self, _nbt: NbtCompound) {}
+        fn get_height(&self, _heightmap: pumpkin_util::HeightMap, _x: i32, _z: i32) -> Option<i32> {
+            None
+        }
     }
 
     /// Lands on the same blocks as vanilla, which offsets by half the size along the rotated
