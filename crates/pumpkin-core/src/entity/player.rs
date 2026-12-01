@@ -5383,8 +5383,14 @@ impl Player {
             .multipart_regions
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if regions.is_empty() || self.is_spectator() || !self.living_entity.is_alive()
-            || !entity.is_alive() || target.get_living_entity().is_none_or(|living| !living.is_alive()) {
+        if regions.is_empty()
+            || self.is_spectator()
+            || !self.living_entity.is_alive()
+            || !entity.is_alive()
+            || target
+                .get_living_entity()
+                .is_none_or(|living| !living.is_alive())
+        {
             return;
         }
         let reach = self.entity_interaction_range();
@@ -5396,22 +5402,31 @@ impl Player {
         let pos = entity.pos.load();
         let world = self.world();
         let wall = world.clip(&ClipContext::new(
-            eye, eye + direction, ClipBlock::Collider, ClipFluid::None,
+            eye,
+            eye + direction,
+            ClipBlock::Collider,
+            ClipFluid::None,
         ));
         let wall_distance = (wall.location - eye).length_squared();
         let nearest = regions
             .iter()
             .filter_map(|(bounds, multiplier)| {
-                let t = bounds.expand_all(0.15).ray_intersection(eye - pos, direction)?;
+                let t = bounds
+                    .expand_all(0.15)
+                    .ray_intersection(eye - pos, direction)?;
                 let distance = (direction * t).length_squared();
-            (distance < wall_distance + 1.0e-6).then_some((t, *multiplier))
+                (distance < wall_distance + 1.0e-6).then_some((t, *multiplier))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         drop(regions);
         if let Some((t, multiplier)) = nearest {
             let point = eye + direction * t;
-            if !world.worldborder.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_within_bounds(point.x, point.z, 0.0) {
+            if !world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_within_bounds(point.x, point.z, 0.0)
+            {
                 return;
             }
             let tick = self.tick_counter.load(Ordering::Relaxed);
