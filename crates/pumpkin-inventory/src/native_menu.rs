@@ -194,7 +194,7 @@ fn same_stacks(left: &[ItemStack], right: &[ItemStack]) -> bool {
 }
 
 pub type PersistMenu =
-    dyn Fn(&dyn InventoryPlayer, &[ItemStack], &[ItemStack]) -> bool + Send + Sync;
+    dyn Fn(&dyn InventoryPlayer, &[ItemStack], &[ItemStack], &[ItemStack]) -> bool + Send + Sync;
 pub type ValidateMenu = dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync;
 
 /// Runs a vanilla click against trial slots. A failed write preserves the live inventories,
@@ -460,7 +460,7 @@ impl NativeMenu {
         let mut effects = Vec::new();
         after.record_equipment_changes(&before, &self.player_inventory, &mut effects);
         if !after.commit(&self.player_inventory, &before, || {
-            (self.persist)(player, &proposed, &displaced)
+            (self.persist)(player, &stored, &proposed, &displaced)
         }) {
             drop(stored);
             self.refresh();
@@ -607,7 +607,7 @@ impl ScreenHandler for NativeMenu {
         let after = PlayerSnapshot::capture(&self.trial_player);
         after.record_equipment_changes(&before, &self.player_inventory, &mut effects);
         let committed = after.commit(&self.player_inventory, &before, || {
-            !changed || (self.persist)(player, &proposed, &[])
+            !changed || (self.persist)(player, &stored, &proposed, &[])
         });
         if committed {
             if changed {
