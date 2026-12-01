@@ -1031,6 +1031,64 @@ mod test {
     }
 
     #[test]
+    fn protected_branch_does_not_restrict_public_sibling() {
+        use crate::argument_types::core::float::FloatArgumentType;
+
+        #[derive(Clone)]
+        struct Source(bool);
+        impl CommandSource for Source {
+            fn send_message(&self, _: TextComponent) {}
+            fn has_permission(&self, permission: &str) -> bool {
+                permission != "test:change" || self.0
+            }
+        }
+
+        let mut dispatcher = CommandDispatcher::<Source>::new();
+        let info: fn(&CommandContext<Source>) -> CommandExecutorResult = |_| Ok(1);
+        let change: fn(&CommandContext<Source>) -> CommandExecutorResult =
+            |context| Ok((FloatArgumentType::get(context, "value")? * 100.0) as i32);
+        dispatcher.register(
+            CommandArgumentBuilder::new("example", "Example command")
+                .then(LiteralArgumentBuilder::new("info").executes(info))
+                .then(
+                    LiteralArgumentBuilder::new("change")
+                        .requires("test:change")
+                        .then(
+                            RequiredArgumentBuilder::new("value", FloatArgumentType::new(0.0, 1.0))
+                                .executes(change),
+                        ),
+                ),
+        );
+        for source in [Source(false), Source(true)] {
+            assert_eq!(dispatcher.execute_input("example info", &source), Ok(1));
+        }
+        assert!(
+            dispatcher
+                .execute_input("example change 0.25", &Source(false))
+                .is_err()
+        );
+        assert_eq!(
+            dispatcher.execute_input("example change 0.25", &Source(true)),
+            Ok(25)
+        );
+        assert_eq!(
+            dispatcher.execute_input("example change 0", &Source(true)),
+            Ok(0)
+        );
+        assert_eq!(
+            dispatcher.execute_input("example change 1", &Source(true)),
+            Ok(100)
+        );
+        for value in ["-0.01", "1.01", "NaN", "inf", "\"0.25\""] {
+            assert!(
+                dispatcher
+                    .execute_input(&format!("example change {value}"), &Source(true))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn disabled_command_cannot_be_executed_directly() {
         // Guards the `/execute run <command>` bypass: a disabled command must be
         // rejected even when reached through `execute_input` rather than
