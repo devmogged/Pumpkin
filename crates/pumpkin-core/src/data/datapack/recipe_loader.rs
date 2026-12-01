@@ -77,6 +77,7 @@ fn parse_exclusion(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
         | OwnedCraftingRecipe::Shapeless {
             exclusions: field, ..
         } => *field = exclusions,
+        OwnedCraftingRecipe::Dye { .. } => return None,
     }
     Some(recipe)
 }
@@ -356,7 +357,6 @@ fn parse_dye(recipe_id: String, value: &Value) -> Option<OwnedCraftingRecipe> {
     let result = parse_result(value.get("result")?)?;
     Some(OwnedCraftingRecipe::Dye {
         recipe_id: Some(recipe_id),
-        exclusions: Vec::new(),
         category,
         group,
         target,

@@ -63,6 +63,7 @@ impl OwnedCraftingRecipe {
     pub fn exclusions(&self) -> &[String] {
         match self {
             Self::Shaped { exclusions, .. } | Self::Shapeless { exclusions, .. } => exclusions,
+            Self::Dye { .. } => &[],
         }
     }
 }
