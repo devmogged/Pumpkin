@@ -759,7 +759,7 @@ impl Server {
         id: &uuid::Uuid,
     ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
         let first_world = self.worlds.load().first().cloned()?;
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
+        let Some(data) = self.player_data_storage.load_data(id).ok()? else {
             return Some((first_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
@@ -965,7 +965,11 @@ impl Server {
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    if let Some(mut data) = server
+                        .player_data_storage
+                        .load_data(&id)
+                        .map_err(|error| error.to_string())?
+                    {
                         player.read_nbt(&mut data);
                     }
                     let mut advancements = player
@@ -976,10 +980,10 @@ impl Server {
                         warn!("Error loading player {id}: {error}");
                     }
                     drop(advancements);
-                    player
+                    Ok::<_, String>(player)
                 })
                 .await
-                .map_err(|error| format!("Failed to load simulated player: {error}"))?;
+                .map_err(|error| format!("Failed to load simulated player: {error}"))??;
         }
         if self.get_player_by_name(name).is_some() {
             return Err(format!("Player '{name}' is already online"));

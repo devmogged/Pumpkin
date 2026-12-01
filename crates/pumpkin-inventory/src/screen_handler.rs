@@ -135,6 +135,11 @@ impl ScreenProperty {
 /// Implementors are typically player entities that can open containers.
 pub trait InventoryPlayer: Send + Sync {
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// Reserve a complete persistent player snapshot before a native menu trial commits.
+    fn prepare_menu_save(&self, _cursor: &ItemStack) -> Option<crate::native_menu::MenuSave<'_>> {
+        None
+    }
     /// Drops an item into the world.
     ///
     /// # Arguments

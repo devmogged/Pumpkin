@@ -625,6 +625,8 @@ pub struct Player {
     pub client: Arc<ClientPlatform>,
     /// The player's inventory.
     pub inventory: Arc<PlayerInventory>,
+    pub(crate) menu_save_lock: std::sync::Mutex<()>,
+    pub menu_checkpoint: AtomicCell<(i64, [u8; 32])>,
     /// The player's `EnderChest` inventory.
     pub ender_chest_inventory: Arc<EnderChestInventory>,
     /// The player's configuration settings. Changes when the player changes their settings.
@@ -1073,6 +1075,8 @@ impl Player {
                     |op| AtomicCell::new(op.level),
                 ),
             inventory,
+            menu_save_lock: std::sync::Mutex::new(()),
+            menu_checkpoint: AtomicCell::new((0, [0; 32])),
             ender_chest_inventory,
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
@@ -7276,10 +7280,26 @@ impl Player {
             self.player_screen_handler.clone();
 
         if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
-            player_screen_handler
+            let mut base = player_screen_handler
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            base.copy_shared_slots(current_screen_handler.clone());
+            let closed = current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut remaining = closed
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut base_cursor = base
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if base_cursor.is_empty() {
+                *base_cursor = std::mem::replace(&mut *remaining, ItemStack::EMPTY.clone());
+            }
         }
 
         *self
@@ -7298,6 +7318,28 @@ impl Player {
         let mut screen_handler = screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        // A recovered cursor, or one retained by a full inventory on native
+        // menu close, belongs to the player, not the now-discarded window.
+        if !screen_handler.as_any().is::<PlayerScreenHandler>() {
+            let base = self
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut source = base
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut destination = screen_handler
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if destination.is_empty() {
+                *destination = std::mem::replace(&mut *source, ItemStack::EMPTY.clone());
+            }
+        }
 
         screen_handler.add_listener(self.screen_handler_listener.clone());
         screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
@@ -8852,6 +8894,26 @@ impl EntityBase for Player {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.read_shoulders(nbt);
         self.inventory.read_nbt_non_mut(nbt);
+        if let Some(revision) = nbt.get_long("moddedmc:menu_checkpoint")
+            && let Some(proof) = nbt.get_byte_array("moddedmc:menu_checkpoint_proof")
+            && let Ok(proof) = <[i8; 32]>::try_from(proof)
+        {
+            self.menu_checkpoint
+                .store((revision, proof.map(|byte| byte as u8)));
+        }
+        if let Some(cursor) = nbt
+            .get_compound("moddedmc:menu_cursor")
+            .and_then(ItemStack::read_item_stack)
+        {
+            *self
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
+        }
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
         self.living_entity
             .apply_current_equipment_attribute_modifiers();
@@ -9448,6 +9510,17 @@ impl MessageCache {
 }
 
 impl InventoryPlayer for Player {
+    fn prepare_menu_save(
+        &self,
+        cursor: &ItemStack,
+    ) -> Option<pumpkin_inventory::native_menu::MenuSave<'_>> {
+        self.world()
+            .server
+            .upgrade()?
+            .player_data_storage
+            .prepare_menu_save(self, cursor)
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

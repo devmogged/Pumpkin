@@ -149,6 +149,35 @@ impl PlayerDataStorage {
         revision: u64,
         data: NbtCompound,
     ) -> Result<(), PlayerDataError> {
+        self.save_snapshot(uuid, revision, data, false, false)
+    }
+
+    pub fn save_checkpoint_snapshot(
+        &self,
+        uuid: &Uuid,
+        revision: u64,
+        data: NbtCompound,
+    ) -> Result<(), PlayerDataError> {
+        self.save_snapshot(uuid, revision, data, true, true)
+    }
+
+    pub fn save_preimage_snapshot(
+        &self,
+        uuid: &Uuid,
+        revision: u64,
+        data: NbtCompound,
+    ) -> Result<(), PlayerDataError> {
+        self.save_snapshot(uuid, revision, data, true, false)
+    }
+
+    fn save_snapshot(
+        &self,
+        uuid: &Uuid,
+        revision: u64,
+        data: NbtCompound,
+        durable: bool,
+        checkpoint: bool,
+    ) -> Result<(), PlayerDataError> {
         // Skip saving if disabled in config
         if !self.is_save_enabled() {
             return Ok(());
@@ -168,6 +197,16 @@ impl PlayerDataStorage {
         {
             error!("Failed to write compressed player data for {uuid}: {e}");
             return Err(PlayerDataError::Nbt(e.to_string()));
+        }
+        if durable {
+            pending.as_file().sync_all()?;
+            if checkpoint
+                && std::env::var_os("MODDEDMC_CRASH_AT")
+                    .is_some_and(|value| value == "player_before_save_replace")
+            {
+                error!("moddedmc: injected process termination at player_before_save_replace");
+                std::process::abort();
+            }
         }
         let pending = pending.into_temp_path();
         // Windows may reject replacement while another handle to the destination is open.

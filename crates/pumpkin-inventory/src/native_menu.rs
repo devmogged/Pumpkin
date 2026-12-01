@@ -2,7 +2,7 @@
 
 use std::{
     any::Any,
-    sync::{Arc, Mutex, PoisonError, TryLockError, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, atomic::Ordering},
 };
 
 use pumpkin_data::{
@@ -10,6 +10,7 @@ use pumpkin_data::{
     item_stack::ItemStack,
     screen::WindowType,
 };
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::server::play::SlotActionType;
 
 use crate::{
@@ -82,14 +83,14 @@ impl Slot for MenuSlot {
     }
 }
 
-struct PlayerSnapshot {
+pub struct PlayerSnapshot {
     main: [ItemStack; PlayerInventory::MAIN_SIZE],
     equipment: EntityEquipment,
     selected: u8,
 }
 
 impl PlayerSnapshot {
-    fn capture(inventory: &PlayerInventory) -> Self {
+    pub fn capture(inventory: &PlayerInventory) -> Self {
         let main = inventory
             .main_inventory
             .read()
@@ -107,7 +108,32 @@ impl PlayerSnapshot {
         }
     }
 
-    fn project(&self, inventory: &PlayerInventory) {
+    pub fn main(&self) -> &[ItemStack; PlayerInventory::MAIN_SIZE] {
+        &self.main
+    }
+
+    pub fn equipment(&self) -> &EntityEquipment {
+        &self.equipment
+    }
+
+    pub const fn selected(&self) -> u8 {
+        self.selected
+    }
+
+    pub fn same_state(&self, other: &Self) -> bool {
+        self.selected == other.selected
+            && same_stacks(&self.main, &other.main)
+            && self.equipment.equipment.len() == other.equipment.equipment.len()
+            && self.equipment.equipment.iter().all(|(slot, stack)| {
+                other
+                    .equipment
+                    .equipment
+                    .get(slot)
+                    .is_some_and(|other| same_stack(stack, other))
+            })
+    }
+
+    pub fn project(&self, inventory: &PlayerInventory) {
         inventory
             .main_inventory
             .write()
@@ -123,11 +149,11 @@ impl PlayerSnapshot {
             .store(self.selected, Ordering::Relaxed);
     }
 
-    fn commit(
+    pub fn commit(
         self,
         inventory: &PlayerInventory,
         expected: &Self,
-        persist: impl FnOnce() -> bool,
+        persist: impl FnOnce(&Self) -> bool,
     ) -> bool {
         let mut equipment = inventory
             .entity_equipment
@@ -149,7 +175,7 @@ impl PlayerSnapshot {
                     .get(slot)
                     .is_none_or(|other| !same_stack(stack, other))
             })
-            || !persist()
+            || !persist(&self)
         {
             return false;
         }
@@ -158,7 +184,7 @@ impl PlayerSnapshot {
         true
     }
 
-    fn record_equipment_changes(
+    pub fn record_equipment_changes(
         &self,
         before: &Self,
         inventory: &PlayerInventory,
@@ -193,9 +219,102 @@ fn same_stacks(left: &[ItemStack], right: &[ItemStack]) -> bool {
             .all(|(left, right)| same_stack(left, right))
 }
 
-pub type PersistMenu =
-    dyn Fn(&dyn InventoryPlayer, &[ItemStack], &[ItemStack], &[ItemStack]) -> bool + Send + Sync;
+/// A full player-file snapshot reserved before the inventory CAS. Holding the
+/// guard prevents another save from capturing the pre-click player afterwards.
+pub struct MenuSave<'a> {
+    pub before_order: u64,
+    pub order: u64,
+    pub nbt: NbtCompound,
+    pub predecessor: (i64, [u8; 32]),
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl<'a> MenuSave<'a> {
+    pub fn new(
+        before_order: u64,
+        order: u64,
+        nbt: NbtCompound,
+        predecessor: (i64, [u8; 32]),
+        guard: MutexGuard<'a, ()>,
+    ) -> Self {
+        Self {
+            before_order,
+            order,
+            nbt,
+            predecessor,
+            _guard: guard,
+        }
+    }
+}
+
+/// The complete trial, borrowed while the checked player inventory is locked.
+pub struct MenuTransfer<'a> {
+    pub before_container: &'a [ItemStack],
+    pub after_container: &'a [ItemStack],
+    pub overflow: &'a [ItemStack],
+    pub before_player: &'a PlayerSnapshot,
+    pub after_player: &'a PlayerSnapshot,
+    pub before_cursor: &'a ItemStack,
+    pub after_cursor: &'a ItemStack,
+    pub drops: &'a [ItemStack],
+    pub player_save: Option<&'a MenuSave<'a>>,
+}
+
+impl MenuTransfer<'_> {
+    pub fn container_changed(&self) -> bool {
+        !same_stacks(self.before_container, self.after_container)
+    }
+}
+
+pub type PersistMenu = dyn Fn(&dyn InventoryPlayer, &MenuTransfer<'_>) -> bool + Send + Sync;
 pub type ValidateMenu = dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync;
+
+/// Close a transactional menu without creating an unjournaled item entity.
+/// Any remainder stays on the cursor and is carried to the player's own screen.
+pub fn settle_cursor(
+    player: &dyn InventoryPlayer,
+    inventory: &PlayerInventory,
+    trial: &PlayerInventory,
+    cursor: &Mutex<ItemStack>,
+    persist: &PersistMenu,
+) {
+    let old = cursor.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if old.is_empty() {
+        return;
+    }
+    let before = PlayerSnapshot::capture(inventory);
+    before.project(trial);
+    let mut remaining = old.clone();
+    trial.insert_stack_anywhere(&mut remaining);
+    if same_stack(&old, &remaining) {
+        return;
+    }
+    if remaining.is_empty() {
+        remaining = ItemStack::EMPTY.clone();
+    }
+    let after = PlayerSnapshot::capture(trial);
+    let save = player.prepare_menu_save(&old);
+    let mut effects = Vec::new();
+    after.record_equipment_changes(&before, inventory, &mut effects);
+    if after.commit(inventory, &before, |after| {
+        persist(player, &MenuTransfer {
+            before_container: &[],
+            after_container: &[],
+            overflow: &[],
+            before_player: &before,
+            after_player: after,
+            before_cursor: &old,
+            after_cursor: &remaining,
+            drops: &[],
+            player_save: save.as_ref(),
+        })
+    }) {
+        *cursor.lock().unwrap_or_else(PoisonError::into_inner) = remaining;
+        for effect in effects {
+            effect.apply(player);
+        }
+    }
+}
 
 /// Runs a vanilla click against trial slots. A failed write preserves the live inventories,
 /// cursor and world, and sends the old view back to the player.
@@ -459,8 +578,23 @@ impl NativeMenu {
         let after = PlayerSnapshot::capture(&self.trial_player);
         let mut effects = Vec::new();
         after.record_equipment_changes(&before, &self.player_inventory, &mut effects);
-        if !after.commit(&self.player_inventory, &before, || {
-            (self.persist)(player, &stored, &proposed, &displaced)
+        let cursor = self.cursor_stack();
+        let save = player.prepare_menu_save(&cursor);
+        if !after.commit(&self.player_inventory, &before, |after_player| {
+            (self.persist)(
+                player,
+                &MenuTransfer {
+                    before_container: &stored,
+                    after_container: &proposed,
+                    overflow: &displaced,
+                    before_player: &before,
+                    after_player,
+                    before_cursor: &cursor,
+                    after_cursor: &cursor,
+                    drops: &[],
+                    player_save: save.as_ref(),
+                },
+            )
         }) {
             drop(stored);
             self.refresh();
@@ -501,7 +635,7 @@ impl ScreenHandler for NativeMenu {
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.inner.on_closed(player);
+        settle_cursor(player, &self.player_inventory, &self.trial_player, &self.inner.get_behaviour().cursor_stack, &*self.persist);
     }
 
     fn send_content_updates(&mut self) {
@@ -606,8 +740,39 @@ impl ScreenHandler for NativeMenu {
         let changed = !same_stacks(&stored, &proposed);
         let after = PlayerSnapshot::capture(&self.trial_player);
         after.record_equipment_changes(&before, &self.player_inventory, &mut effects);
-        let committed = after.commit(&self.player_inventory, &before, || {
-            !changed || (self.persist)(player, &stored, &proposed, &[])
+        let new_cursor = cursor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let drops: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                SlotClickEffect::Drop(stack, _) => Some(stack.clone()),
+                SlotClickEffect::Equipment(_, _) => None,
+            })
+            .collect();
+        let player_changed = !before.same_state(&after)
+            || !same_stack(&old_cursor, &new_cursor)
+            || !drops.is_empty();
+        let save = (changed || player_changed)
+            .then(|| player.prepare_menu_save(&old_cursor))
+            .flatten();
+        let committed = after.commit(&self.player_inventory, &before, |after_player| {
+            (!changed && !player_changed)
+                || (self.persist)(
+                    player,
+                    &MenuTransfer {
+                        before_container: &stored,
+                        after_container: &proposed,
+                        overflow: &[],
+                        before_player: &before,
+                        after_player,
+                        before_cursor: &old_cursor,
+                        after_cursor: &new_cursor,
+                        drops: &drops,
+                        player_save: save.as_ref(),
+                    },
+                )
         });
         if committed {
             if changed {

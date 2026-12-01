@@ -3,15 +3,30 @@ use crate::{
     server::Server,
 };
 use crossbeam::atomic::AtomicCell;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::native_menu::MenuSave;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 use tracing::{debug, error};
+
+type RecoveryHook = fn(
+    &ServerPlayerData,
+    &std::path::Path,
+    &uuid::Uuid,
+    Option<NbtCompound>,
+) -> Result<Option<NbtCompound>, PlayerDataError>;
+static RECOVERY: OnceLock<RecoveryHook> = OnceLock::new();
+
+pub fn install_menu_recovery(hook: RecoveryHook) -> bool {
+    RECOVERY.set(hook).is_ok()
+}
 
 /// Helper for managing player data in the server context.
 ///
@@ -24,6 +39,103 @@ pub struct ServerPlayerData {
 }
 
 impl ServerPlayerData {
+    fn snapshot(&self, player: &Player, cursor: &ItemStack) -> (u64, NbtCompound) {
+        let order = self.storage.reserve_snapshot();
+        let mut nbt = NbtCompound::new();
+        player.write_nbt(&mut nbt);
+        let (revision, proof) = player.menu_checkpoint.load();
+        if revision > 0 {
+            nbt.put_long("moddedmc:menu_checkpoint", revision);
+            nbt.put(
+                "moddedmc:menu_checkpoint_proof",
+                NbtTag::ByteArray(proof.map(|byte| byte as i8).to_vec().into()),
+            );
+        }
+        if let Some(cursor) = cursor.to_nbt() {
+            nbt.put_compound("moddedmc:menu_cursor", cursor);
+        }
+        (order, nbt)
+    }
+
+    fn ordinary_snapshot(&self, player: &Player) -> (u64, NbtCompound) {
+        let screen = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+        let _gate = player
+            .menu_save_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cursor = screen
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.snapshot(player, &cursor)
+    }
+
+    pub fn prepare_menu_save<'a>(
+        &self,
+        player: &'a Player,
+        cursor: &ItemStack,
+    ) -> Option<MenuSave<'a>> {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+            return None;
+        }
+        let gate = player
+            .menu_save_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (before_order, nbt) = self.snapshot(player, cursor);
+        let order = self.storage.reserve_snapshot();
+        Some(MenuSave::new(
+            before_order,
+            order,
+            nbt,
+            player.menu_checkpoint.load(),
+            gate,
+        ))
+    }
+
+    pub fn save_menu_snapshot(
+        &self,
+        uuid: &uuid::Uuid,
+        order: Option<u64>,
+        nbt: NbtCompound,
+    ) -> Result<NbtCompound, PlayerDataError> {
+        if !self.storage.is_save_enabled() {
+            return Err(PlayerDataError::Nbt("player saving disabled".into()));
+        }
+        self.storage.save_checkpoint_snapshot(
+            uuid,
+            order.unwrap_or_else(|| self.storage.reserve_snapshot()),
+            nbt,
+        )?;
+        let (found, saved) = self.storage.load_player_data(uuid)?;
+        if !found {
+            return Err(PlayerDataError::Nbt(
+                "missing checkpoint player file".into(),
+            ));
+        }
+        Ok(saved)
+    }
+
+    pub fn save_menu_preimage(
+        &self,
+        uuid: &uuid::Uuid,
+        order: u64,
+        nbt: NbtCompound,
+    ) -> Result<NbtCompound, PlayerDataError> {
+        self.storage.save_preimage_snapshot(uuid, order, nbt)?;
+        let (found, saved) = self.storage.load_player_data(uuid)?;
+        if !found {
+            return Err(PlayerDataError::Nbt("missing preimage player file".into()));
+        }
+        Ok(saved)
+    }
+
     /// Creates a new `ServerPlayerData` with specified configuration.
     pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
         Self {
@@ -75,9 +187,7 @@ impl ServerPlayerData {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
-                    let revision = self.storage.reserve_snapshot();
-                    let mut nbt = NbtCompound::new();
-                    player.write_nbt(&mut nbt);
+                    let (revision, nbt) = self.ordinary_snapshot(player);
                     snapshots.push((player.gameprofile.id, revision, nbt));
                 }
             }
@@ -137,6 +247,16 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        if let Some(recover) = RECOVERY.get() {
+            let (found, data) = self.storage.load_player_data(uuid)?;
+            let root = self
+                .storage
+                .get_data_path()
+                .parent()
+                .and_then(std::path::Path::parent)
+                .ok_or_else(|| PlayerDataError::Nbt("missing save root".into()))?;
+            return recover(self, root, uuid, found.then_some(data));
+        }
         let result = self.storage.load_player_data(uuid);
 
         match result {
@@ -178,9 +298,7 @@ impl ServerPlayerData {
         }
 
         let uuid = player.gameprofile.id;
-        let revision = self.storage.reserve_snapshot();
-        let mut nbt = NbtCompound::new();
-        player.write_nbt(&mut nbt);
+        let (revision, nbt) = self.ordinary_snapshot(player);
 
         self.storage.save_player_snapshot(&uuid, revision, nbt)
     }
