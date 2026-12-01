@@ -970,6 +970,9 @@ impl World {
             }
             merge_entity_records(&mut data, live, records);
             chunk.mark_dirty(true);
+            if unloading || !live {
+                self.level.replace_dormant_entity_uuids(pos, &data);
+            }
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
@@ -5262,6 +5265,8 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
+        self.level
+            .replace_dormant_entity_uuids(Vector2::new(chunk.x, chunk.z), &data);
         Some(entities)
     }
 
@@ -5320,6 +5325,16 @@ impl World {
                 data.push(record.clone());
             }
             chunk.mark_dirty(true);
+            if chunk.live.load(Ordering::Acquire) {
+                let pending: Vec<_> = data
+                    .iter()
+                    .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
+                    .cloned()
+                    .collect();
+                self.level.replace_dormant_entity_uuids(pos, &pending);
+            } else {
+                self.level.replace_dormant_entity_uuids(pos, &data);
+            }
         }
         if self
             .level
@@ -5345,6 +5360,12 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             data.retain(|entry| entry.get_uuid("UUID") != Some(id));
+            let pending: Vec<_> = data
+                .iter()
+                .filter(|entry| entry.get_bool(DURABLE_ENTITY_MARKER) == Some(true))
+                .cloned()
+                .collect();
+            self.level.replace_dormant_entity_uuids(pos, &pending);
         }
         true
     }
@@ -5515,6 +5536,45 @@ impl World {
         self.entity_index
             .by_uuid(&self.entities.load_full(), id)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
+    }
+
+    /// Includes dormant saved identities and identities currently unloading.
+    /// An incomplete disk index is treated as occupied to reject unsafe restores.
+    pub fn entity_uuid_present_or_unknown(&self, id: Uuid) -> bool {
+        self.level.entity_uuid_present_or_unknown(id, || {
+            self.entities.load().iter().any(|entity| {
+                let base = entity.get_entity();
+                base.entity_uuid == id && !base.removed.load(Ordering::Acquire)
+            }) || self
+                .players
+                .load()
+                .iter()
+                .any(|player| player.get_entity().entity_uuid == id)
+        })
+    }
+
+    /// A consistent live/dormant location snapshot, or None during an
+    /// unindexed or in-flight unload. Multiple matches remain distinguishable.
+    pub fn entity_uuid_locations(
+        &self,
+        id: Uuid,
+    ) -> Option<(Vec<Vector2<i32>>, Vec<Vector2<i32>>)> {
+        self.level.entity_uuid_locations(id, || {
+            let mut live = Vec::new();
+            for entity in self.entities.load().iter() {
+                let base = entity.get_entity();
+                if base.entity_uuid == id && !base.removed.load(Ordering::Acquire) {
+                    live.push(base.chunk_pos.load());
+                }
+            }
+            for player in self.players.load().iter() {
+                let base = player.get_entity();
+                if base.entity_uuid == id && !base.removed.load(Ordering::Acquire) {
+                    live.push(base.chunk_pos.load());
+                }
+            }
+            live
+        })
     }
 
     /// Gets a list of players whose location equals the given position in the world.
@@ -6198,6 +6258,7 @@ impl World {
             return;
         }
         let mut entities_to_remove = Vec::new();
+        let mut unloading_uuids = self.level.reserve_unloading_entity_uuids();
 
         self.entities.rcu(|current_entities| {
             entities_to_remove.clear();
@@ -6205,6 +6266,7 @@ impl World {
             new_entities.retain(|entity| {
                 let pos = saved_chunk_pos(entity.as_ref());
                 if chunks_set.contains(&pos) {
+                    unloading_uuids.reserve(entity.get_entity().entity_uuid);
                     crate::entity::interaction::begin_unload(entity.as_ref());
                     entities_to_remove.push(entity.clone());
                     false
@@ -6217,6 +6279,7 @@ impl World {
 
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
+        drop(unloading_uuids);
 
         for entity in entities_to_remove {
             let base = entity.get_entity();
