@@ -1,6 +1,13 @@
 #![allow(clippy::print_stdout, clippy::needless_pass_by_value)]
 
-use crate::generation::{generator::WorldGenerator, get_world_gen, proto_chunk::ProtoChunk};
+use crate::{
+    biome::seed_nether_cache_for_test,
+    generation::{
+        generator::WorldGenerator, get_world_gen,
+        noise::router::multi_noise_sampler::MultiNoiseSampler, proto_chunk::ProtoChunk,
+    },
+};
+use pumpkin_data::chunk::{BiomeTree, NETHER_BIOME_SOURCE};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::world_seed::Seed;
 
@@ -21,21 +28,104 @@ struct DimensionBiomeHashes {
 
 fn verify_biome_hashes_for_dimension(dim: Dimension, data: &DimensionBiomeHashes, seed: u64) {
     use rayon::prelude::*;
+    let is_nether = dim == Dimension::THE_NETHER;
     let world_gen = get_world_gen(Seed(seed), dim, false, Vec::new(), String::new());
     let WorldGenerator::Noise(generator) = &*world_gen else {
         unreachable!()
     };
 
     data.hashes.par_iter().for_each(|(cx, cz, expected_hash)| {
+        if is_nether {
+            seed_nether_cache_for_test(None);
+        }
         let mut chunk = ProtoChunk::new(*cx, *cz, &world_gen);
         chunk.step_to_biomes(generator);
         let actual_hash =
             compute_proto_chunk_biome_hash(&chunk, data.min_section_y, data.max_section_y);
+        if is_nether && &actual_hash != expected_hash {
+            // Vanilla retains the previous R-tree leaf on an exact climate-distance tie.
+            // The dump contains no previous-leaf history; Rayon scheduling must not choose it.
+            let hashes = nether_hashes_for_cache_histories(&world_gen, *cx, *cz, data);
+            assert!(
+                hashes.contains(expected_hash),
+                "Biome hash mismatch at chunk ({cx}, {cz}): expected {expected_hash}, got {hashes:?}"
+            );
+            return;
+        }
         assert_eq!(
             &actual_hash, expected_hash,
             "Biome hash mismatch at chunk ({cx}, {cz})"
         );
     });
+}
+
+fn nether_hashes_for_cache_histories(
+    world_gen: &WorldGenerator,
+    cx: i32,
+    cz: i32,
+    data: &DimensionBiomeHashes,
+) -> Vec<String> {
+    let WorldGenerator::Noise(generator) = world_gen else {
+        unreachable!()
+    };
+    let BiomeTree::Branch { nodes, .. } = &NETHER_BIOME_SOURCE else {
+        unreachable!()
+    };
+    std::iter::once(None)
+        .chain(nodes.iter().map(Some))
+        .map(|previous| {
+            seed_nether_cache_for_test(previous);
+            let mut chunk = ProtoChunk::new(cx, cz, world_gen);
+            chunk.step_to_biomes(generator);
+
+            // Check every candidate against the original unflattened R-tree using scalar
+            // climate samples in generation order, not just against an alternate hash.
+            let mut reference_leaf = previous;
+            let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+            for section_y in data.min_section_y..=data.max_section_y {
+                for x in 0..4 {
+                    for y in 0..4 {
+                        for z in 0..4 {
+                            let y = section_y * 4 + y;
+                            let point = sampler.sample(cx * 4 + x, y, cz * 4 + z);
+                            let reference = NETHER_BIOME_SOURCE
+                                .get(&point.convert_to_list(), &mut reference_leaf);
+                            assert_eq!(chunk.get_biome(x, y, z), reference,
+                                "Nether R-tree mismatch at chunk ({cx}, {cz}), quart ({x}, {y}, {z})");
+                        }
+                    }
+                }
+            }
+            compute_proto_chunk_biome_hash(&chunk, data.min_section_y, data.max_section_y)
+        })
+        .collect()
+}
+
+#[test]
+fn nether_reported_chunk_preserves_vanilla_tie_history() {
+    let json: BiomeHashesJson = include_json!("../../../../../assets/tests/biome_hashes.json");
+    let (cx, cz, expected) = json
+        .the_nether
+        .hashes
+        .iter()
+        .find(|(cx, cz, _)| (*cx, *cz) == (121290, -208809))
+        .unwrap();
+    let world_gen = get_world_gen(
+        Seed(json.seed),
+        Dimension::THE_NETHER,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let hashes = nether_hashes_for_cache_histories(&world_gen, *cx, *cz, &json.the_nether);
+    assert_ne!(
+        &hashes[0], expected,
+        "cold history must exercise the reported tie"
+    );
+    assert!(
+        hashes.contains(expected),
+        "recorded vanilla hash must remain reachable"
+    );
 }
 
 #[test]
