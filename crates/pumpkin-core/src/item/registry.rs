@@ -80,6 +80,10 @@ impl ItemRegistry {
         if let Some(pumpkin_item) = self.get_pumpkin_item(item.id) {
             prepare_default();
             pumpkin_item.normal_use_with_hand(item, player, yaw, pitch, hand);
+        } else if crate::item::items::spawn_egg::custom_egg_target(item).is_some() {
+            prepare_default();
+            crate::item::items::spawn_egg::SpawnEggItem
+                .normal_use_with_hand(item, player, yaw, pitch, hand);
         } else if crate::item::items::bucket::is_custom_fish_bucket(item) {
             prepare_default();
             crate::item::items::bucket::FilledBucketItem
@@ -278,6 +282,9 @@ impl ItemRegistry {
             intercepted
         } else if let Some(pumpkin_item) = pumpkin_item {
             pumpkin_item.use_on_block(stack, player, location, face, cursor_pos, block, server)
+        } else if crate::item::items::spawn_egg::custom_egg_target(stack.item).is_some() {
+            crate::item::items::spawn_egg::SpawnEggItem
+                .use_on_block(stack, player, location, face, cursor_pos, block, server)
         } else if let Some(behaviour) =
             content_behaviour.filter(|_| stack.item.id >= Item::VANILLA_COUNT)
         {
@@ -332,6 +339,10 @@ impl ItemRegistry {
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         if let Some(pumpkin_item) = pumpkin_item {
             return pumpkin_item.use_on_entity(stack, player, entity);
+        }
+        if crate::item::items::spawn_egg::custom_egg_target(stack.item).is_some() {
+            return crate::item::items::spawn_egg::SpawnEggItem
+                .use_on_entity(stack, player, entity);
         }
         false
     }

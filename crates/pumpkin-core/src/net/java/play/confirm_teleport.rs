@@ -115,14 +115,44 @@ mod tests {
         chunker::update_position(&player);
         assert_eq!(player.watched_section.load().center, Vector2::new(0, 0));
 
-        // `/tp 1000 100 1000`: chunks there were never sent, so the client cannot move.
+        // Direct requests (e.g. spectating) do not refresh the view until confirmation.
+        // The fork's regular EntityBase::teleport path refreshes it eagerly instead.
         let target = Vector3::new(1000.5, 100.0, 1000.5);
-        player.teleport(target, None, None, world);
+        player.request_teleport(target, 0.0, 0.0);
         assert_eq!(player.watched_section.load().center, Vector2::new(0, 0));
 
         let ClientPlatform::Java(java) = player.client.as_ref() else {
             return Err("not a Java client".into());
         };
+        let teleport_id = player.teleport_id_count.load(Ordering::Relaxed);
+        java.handle_confirm_teleport(
+            &player,
+            &SConfirmTeleport {
+                teleport_id: VarInt(teleport_id - 1),
+                position: target,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        assert!(player.awaiting_teleport.lock().unwrap().is_some());
+        assert_eq!(player.watched_section.load().center, Vector2::new(0, 0));
+        java.handle_confirm_teleport(
+            &player,
+            &SConfirmTeleport {
+                teleport_id: VarInt(teleport_id),
+                position: target,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        assert!(player.awaiting_teleport.lock().unwrap().is_none());
+        assert_eq!(player.watched_section.load().center, Vector2::new(62, 62));
+
+        // Regular same-world teleports must still update immediately, and confirmation
+        // without a subsequent move must leave the destination view intact.
+        let target = Vector3::new(-1000.5, 100.0, -1000.5);
+        player.teleport(target, None, None, world);
+        assert_eq!(player.watched_section.load().center, Vector2::new(-63, -63));
         java.handle_confirm_teleport(
             &player,
             &SConfirmTeleport {
@@ -133,7 +163,7 @@ mod tests {
             },
         );
         assert!(player.awaiting_teleport.lock().unwrap().is_none());
-        assert_eq!(player.watched_section.load().center, Vector2::new(62, 62));
+        assert_eq!(player.watched_section.load().center, Vector2::new(-63, -63));
         Ok(())
     }
 }

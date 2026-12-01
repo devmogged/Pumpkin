@@ -7167,7 +7167,10 @@ mod tests {
         assert!((actual.width - expected.width).abs() < 0.0001);
         assert!((actual.height - expected.height).abs() < 0.0001);
         assert!((actual.eye_height - expected.eye_height).abs() < 0.0001);
-        assert_eq!(Entity::native_age_dimensions(&EntityType::COW, custom, false), custom);
+        assert_eq!(
+            Entity::native_age_dimensions(&EntityType::COW, custom, false),
+            custom
+        );
     }
 
     #[tokio::test]

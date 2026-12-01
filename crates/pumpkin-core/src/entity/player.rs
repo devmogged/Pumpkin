@@ -5383,8 +5383,14 @@ impl Player {
             .multipart_regions
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if regions.is_empty() || self.is_spectator() || !self.living_entity.is_alive()
-            || !entity.is_alive() || target.get_living_entity().is_none_or(|living| !living.is_alive()) {
+        if regions.is_empty()
+            || self.is_spectator()
+            || !self.living_entity.is_alive()
+            || !entity.is_alive()
+            || target
+                .get_living_entity()
+                .is_none_or(|living| !living.is_alive())
+        {
             return;
         }
         let reach = self.entity_interaction_range();
@@ -5396,22 +5402,31 @@ impl Player {
         let pos = entity.pos.load();
         let world = self.world();
         let wall = world.clip(&ClipContext::new(
-            eye, eye + direction, ClipBlock::Collider, ClipFluid::None,
+            eye,
+            eye + direction,
+            ClipBlock::Collider,
+            ClipFluid::None,
         ));
         let wall_distance = (wall.location - eye).length_squared();
         let nearest = regions
             .iter()
             .filter_map(|(bounds, multiplier)| {
-                let t = bounds.expand_all(0.15).ray_intersection(eye - pos, direction)?;
+                let t = bounds
+                    .expand_all(0.15)
+                    .ray_intersection(eye - pos, direction)?;
                 let distance = (direction * t).length_squared();
-            (distance < wall_distance + 1.0e-6).then_some((t, *multiplier))
+                (distance < wall_distance + 1.0e-6).then_some((t, *multiplier))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         drop(regions);
         if let Some((t, multiplier)) = nearest {
             let point = eye + direction * t;
-            if !world.worldborder.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_within_bounds(point.x, point.z, 0.0) {
+            if !world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_within_bounds(point.x, point.z, 0.0)
+            {
                 return;
             }
             let tick = self.tick_counter.load(Ordering::Relaxed);
@@ -6503,6 +6518,12 @@ impl Player {
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
+        self.record_drop_stats(&item_stack);
+        let item_entity = Arc::new(self.prepare_drop_entity(Uuid::new_v4(), item_stack));
+        self.world().spawn_entity(item_entity);
+    }
+
+    fn record_drop_stats(&self, item_stack: &ItemStack) {
         self.increment_stat(
             statistics::StatisticCategory::Dropped,
             item_stack.item.id as i32,
@@ -6512,9 +6533,14 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
+    }
+
+    /// Construct the ordinary thrown item with a caller-supplied identity,
+    /// without spawning it or changing player statistics.
+    pub fn prepare_drop_entity(&self, id: Uuid, item_stack: ItemStack) -> ItemEntity {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
-        let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);
+        let entity = Entity::from_uuid(id, self.world(), item_pos, &EntityType::ITEM);
 
         let pitch = f64::from(self.living_entity.entity.pitch.load()).to_radians();
         let yaw = f64::from(self.living_entity.entity.yaw.load()).to_radians();
@@ -6533,10 +6559,7 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(
-            entity, item_stack, velocity, 40,
-        ));
-        self.world().spawn_entity(item_entity);
+        ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
@@ -9540,6 +9563,10 @@ impl InventoryPlayer for Player {
         self.drop_item(item);
     }
 
+    fn record_durable_menu_drop(&self, item: &ItemStack) {
+        self.record_drop_stats(item);
+    }
+
     fn has_infinite_materials(&self) -> bool {
         self.gamemode.load() == GameMode::Creative
     }
@@ -9971,6 +9998,14 @@ impl InventoryPlayer for Player {
             || pumpkin_data::recipes::get_recipe_experience(recipe),
             |server| server.recipe_manager.cooking_experience(recipe),
         )
+    }
+
+    fn can_cook(
+        &self,
+        item: &pumpkin_data::item::Item,
+        kind: pumpkin_data::recipes::CookingRecipeKind,
+    ) -> bool {
+        crate::server::recipe::cooking_recipe(&self.world(), item, kind).is_some()
     }
 
     fn award_experience(&self, amount: i32) {

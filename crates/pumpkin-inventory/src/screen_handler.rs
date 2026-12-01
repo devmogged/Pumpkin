@@ -153,6 +153,10 @@ pub trait InventoryPlayer: Send + Sync {
     /// - `retain_ownership` - If true, the player keeps ownership (for pickup delay)
     fn drop_item(&self, item: ItemStack, retain_ownership: bool);
 
+    /// The persistent menu already owns publication; record any local drop
+    /// statistics without spawning another entity.
+    fn record_durable_menu_drop(&self, _item: &ItemStack) {}
+
     /// Gets the player's inventory.
     fn get_inventory(&self) -> Arc<PlayerInventory>;
 
@@ -218,6 +222,15 @@ pub trait InventoryPlayer: Send + Sync {
 
     fn cooking_experience(&self, recipe: &str) -> Option<f32> {
         pumpkin_data::recipes::get_recipe_experience(recipe)
+    }
+
+    /// Checks the active cooking recipes for this player's world.
+    fn can_cook(
+        &self,
+        item: &pumpkin_data::item::Item,
+        kind: pumpkin_data::recipes::CookingRecipeKind,
+    ) -> bool {
+        pumpkin_data::recipes::get_cooking_recipe_with_ingredient(item, kind).is_some()
     }
 
     /// Increments a statistic for the player.

@@ -3000,11 +3000,7 @@ impl LivingEntity {
                 format!("death.attack.{}", damage_type.message_id),
                 [death_name(dyn_self), death_name(cause)],
             )
-        } else if let Some(killer) = cause
-            .or(source)
-            .map(death_name)
-            .or(kill_credit_name)
-        {
+        } else if let Some(killer) = cause.or(source).map(death_name).or(kill_credit_name) {
             TextComponent::translate_cross(
                 format!("death.attack.{}.player", damage_type.message_id),
                 format!("death.attack.{}.player", damage_type.message_id),
@@ -4388,15 +4384,21 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        let accepted = self.apply_damage_with_context(caller, amount, damage_type, position, source, cause);
+        let accepted =
+            self.apply_damage_with_context(caller, amount, damage_type, position, source, cause);
         if !accepted
             && let Some(server) = self.entity.world.load().server.upgrade()
-            && server.plugin_manager.has_handlers::<crate::plugin::api::events::entity::EntityDamageRejectedEvent>()
+            && server
+                .plugin_manager
+                .has_handlers::<crate::plugin::api::events::entity::EntityDamageRejectedEvent>()
         {
             let event = crate::plugin::api::events::entity::EntityDamageRejectedEvent {
                 hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
-                    self.entity.entity_id, damage_type, amount,
-                ).with_source(
+                    self.entity.entity_id,
+                    damage_type,
+                    amount,
+                )
+                .with_source(
                     cause.map(|entity| entity.get_entity().entity_id),
                     source.map(|entity| entity.get_entity().entity_id),
                 ),
@@ -4419,12 +4421,17 @@ impl LivingEntity {
         let mut amount = amount;
 
         if let Some(server) = self.entity.world.load().server.upgrade()
-            && server.plugin_manager.has_handlers::<crate::plugin::api::events::entity::EntityDamageObservedEvent>()
+            && server
+                .plugin_manager
+                .has_handlers::<crate::plugin::api::events::entity::EntityDamageObservedEvent>()
         {
             let observed = crate::plugin::api::events::entity::EntityDamageObservedEvent {
                 hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
-                    self.entity.entity_id, damage_type, amount.max(0.0),
-                ).with_source(
+                    self.entity.entity_id,
+                    damage_type,
+                    amount.max(0.0),
+                )
+                .with_source(
                     cause.map(|entity| entity.get_entity().entity_id),
                     source.map(|entity| entity.get_entity().entity_id),
                 ),
@@ -4733,7 +4740,10 @@ impl LivingEntity {
             );
         }
 
-        if server.plugin_manager.has_handlers::<crate::plugin::api::events::entity::EntityDamageAcceptedEvent>() {
+        if server
+            .plugin_manager
+            .has_handlers::<crate::plugin::api::events::entity::EntityDamageAcceptedEvent>()
+        {
             let event = crate::plugin::api::events::entity::EntityDamageAcceptedEvent {
                 hit: damage_event,
                 health_damage: dmg_to_health,

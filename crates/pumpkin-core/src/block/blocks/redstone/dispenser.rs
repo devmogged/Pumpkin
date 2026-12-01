@@ -2,7 +2,6 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use rand::{Rng, RngExt, rng};
 use std::sync::Arc;
 use std::sync::Mutex;
-use uuid::Uuid;
 
 use crate::block::blocks::carved_pumpkin::can_spawn_golem;
 use crate::block::blocks::redstone::block_receives_redstone_power;
@@ -30,7 +29,6 @@ use crate::entity::projectile::snowball::SnowballEntity;
 use crate::entity::projectile::splash_potion::SplashPotionEntity;
 use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEntity};
 use crate::entity::tnt::TNTEntity;
-use crate::entity::r#type::from_type;
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::entity::vehicle::minecart::MinecartEntity;
 use crate::entity::{Entity, EntityBase};
@@ -357,7 +355,8 @@ impl DispenserBlock {
             // Honeycombs wax copper blocks or drop when facing non-waxable blocks
             Self::dispense_honeycomb(ctx, item);
         } else if crate::item::items::spawn_egg::entity_type_from_spawn_egg_stack(item).is_some()
-            && entity_from_egg(item.item.id).is_some()
+            && (entity_from_egg(item.item.id).is_some()
+                || crate::item::items::spawn_egg::egg_kind(item).is_some())
         {
             // Spawn eggs
             Self::dispense_spawn_egg(ctx, item);
@@ -639,7 +638,14 @@ impl DispenserBlock {
 
         let spawn_pos = Self::target_position(ctx).to_f64();
 
-        let mob = from_type(entity_type, spawn_pos, ctx.world, Uuid::new_v4());
+        let Some(mob) = crate::item::items::spawn_egg::create_spawn_target(
+            entity_type,
+            crate::item::items::spawn_egg::egg_kind(item),
+            ctx.world,
+            spawn_pos,
+        ) else {
+            return;
+        };
         let yaw = wrap_degrees(rng().random::<f32>() * 360.0) % 360.0;
         mob.get_entity().set_rotation(yaw, 0.0);
         // A dispenser has no acting player, matching vanilla's null `user` for this source.

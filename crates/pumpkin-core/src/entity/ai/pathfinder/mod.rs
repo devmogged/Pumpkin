@@ -103,7 +103,10 @@ impl PathFinder {
         self.open_set.clear();
         self.neighbors_buf.clear();
         self.debug = None;
-        let started = self.debug_until.filter(|until| *until >= Instant::now()).map(|_| Instant::now());
+        let started = self
+            .debug_until
+            .filter(|until| *until >= Instant::now())
+            .map(|_| Instant::now());
         if targets.is_empty() {
             return None;
         }
@@ -196,10 +199,18 @@ impl PathFinder {
         if let Some(started) = started {
             let elapsed_micros = started.elapsed().as_micros() as u64;
             self.debug = Some(PathSearchDebug {
-                open: all_nodes.values().filter(|node| self.open_set.contains(*node))
-                    .take(512).map(|node| node.pos).collect(),
-                closed: all_nodes.values().filter(|node| node.closed)
-                    .take(512).map(|node| node.pos).collect(),
+                open: all_nodes
+                    .values()
+                    .filter(|node| self.open_set.contains(*node))
+                    .take(512)
+                    .map(|node| node.pos)
+                    .collect(),
+                closed: all_nodes
+                    .values()
+                    .filter(|node| node.closed)
+                    .take(512)
+                    .map(|node| node.pos)
+                    .collect(),
                 visited: count,
                 candidates: all_nodes.len(),
                 elapsed_micros,
@@ -414,7 +425,9 @@ impl EvaluatorKind {
 /// Navigation methods run under their owning mob's navigator mutex.
 /// Implementations must not relock it or invoke callbacks that can acquire it.
 pub trait PathNavigationTrait: Send + Sync {
-    fn debug_search(&mut self) -> Option<&PathSearchDebug> { None }
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> {
+        None
+    }
     fn set_progress(&mut self, goal: NavigatorGoal);
     fn set_speed(&mut self, speed: f64);
     fn get_speed_modifier(&self) -> f64;
@@ -602,7 +615,9 @@ impl PathNavigation {
         self.debug_until = Some(until);
         let finder = self.path_finder.as_mut()?;
         finder.debug_until = Some(until);
-        if !was_watched { finder.debug = None; }
+        if !was_watched {
+            finder.debug = None;
+        }
         finder.debug.as_ref()
     }
 
@@ -1243,7 +1258,9 @@ impl GroundPathNavigation {
 }
 
 impl PathNavigationTrait for GroundPathNavigation {
-    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> {
+        self.inner.debug_search()
+    }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }
@@ -1516,7 +1533,9 @@ impl FlyingPathNavigation {
 }
 
 impl PathNavigationTrait for FlyingPathNavigation {
-    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> {
+        self.inner.debug_search()
+    }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }
@@ -1817,7 +1836,9 @@ impl WaterBoundPathNavigation {
 }
 
 impl PathNavigationTrait for WaterBoundPathNavigation {
-    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> {
+        self.inner.debug_search()
+    }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }
@@ -2126,7 +2147,9 @@ impl WallClimberNavigation {
 }
 
 impl PathNavigationTrait for WallClimberNavigation {
-    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> {
+        self.inner.debug_search()
+    }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.path_to_position = Some(BlockPos::floored_v(goal.destination));
         self.inner.set_progress(goal);
@@ -2400,7 +2423,9 @@ impl AmphibiousPathNavigation {
 }
 
 impl PathNavigationTrait for AmphibiousPathNavigation {
-    fn debug_search(&mut self) -> Option<&PathSearchDebug> { self.inner.debug_search() }
+    fn debug_search(&mut self) -> Option<&PathSearchDebug> {
+        self.inner.debug_search()
+    }
     fn set_progress(&mut self, goal: NavigatorGoal) {
         self.inner.set_progress(goal);
     }

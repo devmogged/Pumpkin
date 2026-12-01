@@ -337,7 +337,7 @@ impl Generator<'_, '_> {
             self.pool(pool, &chain, output);
         }
         if let (Some(key), Some(hook)) = (key, super::LOOT_APPEND.get()) {
-            for pool in hook(key) {
+            for pool in hook(key, self.params) {
                 if pool.chance > 0.0 && self.rng.next_f64() < pool.chance {
                     self.emit(
                         Stack {
