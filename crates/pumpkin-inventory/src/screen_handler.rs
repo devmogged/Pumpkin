@@ -224,6 +224,15 @@ pub trait InventoryPlayer: Send + Sync {
         pumpkin_data::recipes::get_recipe_experience(recipe)
     }
 
+    /// Checks the active cooking recipes for this player's world.
+    fn can_cook(
+        &self,
+        item: &pumpkin_data::item::Item,
+        kind: pumpkin_data::recipes::CookingRecipeKind,
+    ) -> bool {
+        pumpkin_data::recipes::get_cooking_recipe_with_ingredient(item, kind).is_some()
+    }
+
     /// Increments a statistic for the player.
     fn increment_stat(&self, category: StatisticCategory, stat_id: i32, amount: i32);
 
