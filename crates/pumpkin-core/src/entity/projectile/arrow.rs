@@ -14,7 +14,7 @@ use crate::{
 use bytes::BufMut;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::PotionDurationScaleImpl;
+use pumpkin_data::data_component_impl::{BlocksAttacksImpl, EquipmentSlot, PotionDurationScaleImpl};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -55,6 +55,7 @@ impl ArrowPickup {
 pub type ArrowHurt = dyn Fn(&dyn EntityBase) + Send + Sync;
 pub type ArrowTick = dyn Fn(&dyn EntityBase, bool) + Send + Sync;
 pub type ArrowImpact = dyn Fn(&dyn EntityBase, Option<&dyn EntityBase>) -> bool + Send + Sync;
+pub type ArrowPostHit = dyn Fn(&dyn EntityBase, f64, bool) -> (f32, u32) + Send + Sync;
 
 /// Behaviour selected by the saved ammunition item.
 pub struct CustomArrowAmmo {
@@ -63,6 +64,7 @@ pub struct CustomArrowAmmo {
     pub after_hurt: Box<ArrowHurt>,
     pub tick: Option<Box<ArrowTick>>,
     pub before_impact: Option<Box<ArrowImpact>>,
+    pub post_hit: Option<Box<ArrowPostHit>>,
 }
 
 static CUSTOM_AMMO: OnceLock<HashMap<u16, CustomArrowAmmo>> = OnceLock::new();
@@ -786,6 +788,29 @@ impl ArrowEntity {
         }
         if let Some(ammo) = self.custom_ammo.load() {
             (ammo.after_hurt)(target);
+            if let Some(post_hit) = &ammo.post_hit {
+                let (bonus, wear) = post_hit(
+                    target,
+                    self.get_base_damage(),
+                    target.get_mob().is_some_and(|mob| mob.can_breathe_underwater()),
+                );
+                if wear > 0 && let Some(player) = target.get_player() {
+                    let hand = *living.active_hand.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(hand) = hand
+                        && player.inventory.get_stack_in_hand(hand).get_data_component::<BlocksAttacksImpl>().is_some()
+                    {
+                        let slot = if hand == pumpkin_util::Hand::Left { EquipmentSlot::OFF_HAND } else { EquipmentSlot::MAIN_HAND };
+                        if player.damage_item_in_slot(&slot, wear.min(i32::MAX as u32) as i32)
+                            && player.inventory.get_stack_in_hand(hand).is_empty()
+                        {
+                            living.clear_active_hand();
+                        }
+                    }
+                }
+                if bonus.is_finite() && bonus > 0.0 {
+                    target.damage_with_context(target, bonus, DamageType::ARROW, None, Some(self), Some(source));
+                }
+            }
         }
     }
 
