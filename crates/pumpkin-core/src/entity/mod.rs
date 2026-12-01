@@ -213,7 +213,7 @@ impl dyn EntityBase + '_ {
             .map(|(index, rider)| (index, rider.clone()))?;
         let seat = self
             .get_entity()
-            .custom_seat(index)
+            .custom_seat_for_passenger(passenger.entity_id, index)
             .or_else(|| self.passenger_attachment_point(rider.as_ref(), index))
             .or_else(|| default_passenger_attachment_point(self, index))?;
         Some(self.get_entity().pos.load() + seat)
@@ -1554,7 +1554,7 @@ pub fn position_rider(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) {
         return;
     };
     let Some(seat) = vehicle_entity
-        .custom_seat(index)
+        .custom_seat_for_passenger(passenger_entity.entity_id, index)
         .or_else(|| vehicle.passenger_attachment_point(passenger, index))
         .or_else(|| default_passenger_attachment_point(vehicle, index))
     else {
@@ -1651,6 +1651,56 @@ pub enum LeashTick {
     Snapped,
     Elastic(Arc<dyn EntityBase>),
     CloseRange(Arc<dyn EntityBase>),
+}
+
+#[derive(Clone, Default)]
+struct StableSeats {
+    count: usize,
+    riders: BTreeMap<i32, usize>,
+}
+
+impl StableSeats {
+    fn available(&self, requested: Option<usize>) -> Option<usize> {
+        let free = |index: &usize| *index < self.count && !self.riders.values().any(|i| i == index);
+        match requested {
+            Some(index) => Some(index).filter(free),
+            None => (0..self.count).find(free),
+        }
+    }
+
+    fn reserve(&mut self, rider: i32, requested: Option<usize>) -> bool {
+        if let Some(&index) = self.riders.get(&rider) {
+            return requested.is_none_or(|seat| seat == index);
+        }
+        let Some(index) = self.available(requested) else {
+            return false;
+        };
+        self.riders.insert(rider, index);
+        true
+    }
+}
+
+#[cfg(test)]
+mod stable_seat_tests {
+    use super::StableSeats;
+
+    #[test]
+    fn explicit_seats_survive_departures_and_vacancies_are_reused() {
+        let mut seats = StableSeats {
+            count: 24,
+            ..Default::default()
+        };
+        assert!(seats.reserve(10, Some(23)));
+        assert!(seats.reserve(11, None));
+        assert!(seats.reserve(12, None));
+        assert!(!seats.reserve(13, Some(23)));
+        assert!(!seats.reserve(13, Some(24)));
+        seats.riders.remove(&11);
+        assert!(seats.reserve(13, None));
+        assert_eq!(seats.riders.get(&10), Some(&23));
+        assert_eq!(seats.riders.get(&12), Some(&1));
+        assert_eq!(seats.riders.get(&13), Some(&0));
+    }
 }
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
@@ -1751,6 +1801,7 @@ pub struct Entity {
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     custom_seats: std::sync::Mutex<Vec<Option<[f64; 3]>>>,
+    stable_seats: std::sync::Mutex<Option<StableSeats>>,
     custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
@@ -2058,6 +2109,7 @@ impl Entity {
             removal_reason: AtomicCell::new(None),
             passengers: std::sync::Mutex::new(Vec::new()),
             custom_seats: std::sync::Mutex::new(Vec::new()),
+            stable_seats: std::sync::Mutex::new(None),
             custom_dismount: std::sync::Mutex::new(Vec::new()),
             vehicle: std::sync::Mutex::new(None),
             leashed_to: std::sync::Mutex::new(None),
@@ -5879,6 +5931,78 @@ impl Entity {
         Some(attachment_point(offset, 1.0, self.yaw.load()))
     }
 
+    fn custom_seat_for_passenger(&self, passenger: i32, fallback: usize) -> Option<Vector3<f64>> {
+        self.custom_seat(self.passenger_seat(passenger).unwrap_or(fallback))
+    }
+
+    /// Enable fixed seat indices, retaining existing assignments across configuration changes.
+    pub fn configure_stable_seats(&self, count: usize) -> bool {
+        let passengers = self
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seats = self
+            .stable_seats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut next = seats.clone().unwrap_or_default();
+        next.riders
+            .retain(|id, _| passengers.iter().any(|p| p.get_entity().entity_id == *id));
+        if passengers.len() > count || next.riders.values().any(|&i| i >= count) {
+            return false;
+        }
+        next.count = count;
+        for passenger in passengers.iter() {
+            if !next.reserve(passenger.get_entity().entity_id, None) {
+                return false;
+            }
+        }
+        *seats = Some(next);
+        true
+    }
+
+    pub fn passenger_seat(&self, passenger: i32) -> Option<usize> {
+        self.stable_seats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()?
+            .riders
+            .get(&passenger)
+            .copied()
+    }
+
+    fn reserve_passenger_seat(&self, passenger: i32, requested: Option<usize>) -> bool {
+        let mut seats = self
+            .stable_seats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match seats.as_mut() {
+            Some(seats) => seats.reserve(passenger, requested),
+            None => requested.is_none(),
+        }
+    }
+
+    fn passenger_seat_available(&self, requested: Option<usize>) -> bool {
+        self.stable_seats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(requested.is_none(), |seats| {
+                seats.available(requested).is_some()
+            })
+    }
+
+    fn release_passenger_seat(&self, passenger: i32) {
+        if let Some(seats) = self
+            .stable_seats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            seats.riders.remove(&passenger);
+        }
+    }
+
     /// Set preferred local dismount candidates; unsafe positions are skipped at dismount.
     pub fn set_custom_dismount(&self, offsets: Vec<[f64; 3]>) {
         *self
@@ -5990,18 +6114,30 @@ impl Entity {
         self.add_passenger_with_force(vehicle, passenger, true)
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        clippy::too_many_lines,
-        reason = "callers pass owned Arc for vehicle and passenger, handles mount admission, sync, and events"
-    )]
     pub fn add_passenger_with_force(
         &self,
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
         force: bool,
     ) -> bool {
-        if (!force && !vehicle.can_add_passenger(passenger.as_ref()))
+        self.add_passenger_in_seat(vehicle, passenger, force, None)
+    }
+
+    /// Mount into a requested fixed seat, or the first vacant seat when unspecified.
+    #[expect(
+        clippy::needless_pass_by_value,
+        clippy::too_many_lines,
+        reason = "callers pass owned Arc for vehicle and passenger, handles mount admission, sync, and events"
+    )]
+    pub fn add_passenger_in_seat(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+        force: bool,
+        seat: Option<usize>,
+    ) -> bool {
+        if !self.passenger_seat_available(seat)
+            || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
             || vehicle.forced_passenger_limit().is_some_and(|limit| {
                 self.passengers
                     .lock()
@@ -6065,6 +6201,9 @@ impl Entity {
                 .iter()
                 .any(|p| p.get_entity().entity_id == passenger_id)
         {
+            return false;
+        }
+        if !self.reserve_passenger_seat(passenger_id, seat) {
             return false;
         }
 
@@ -6195,14 +6334,17 @@ impl Entity {
                 .get_entity()
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
         let mut passengers = self
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.reserve_passenger_seat(passenger_entity.entity_id, None) {
+            return;
+        }
+        *passenger_entity
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
@@ -6245,6 +6387,7 @@ impl Entity {
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
             .map(|index| {
                 let passenger = passengers.remove(index);
+                self.release_passenger_seat(passenger_id);
                 *passenger
                     .get_entity()
                     .vehicle
@@ -6326,6 +6469,7 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
+                    self.release_passenger_seat(passenger_id);
                     *passenger
                         .get_entity()
                         .vehicle
