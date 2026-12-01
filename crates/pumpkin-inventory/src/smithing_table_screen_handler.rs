@@ -123,7 +123,11 @@ fn find_transform_result(
                     .strip_prefix("minecraft:")
                     .unwrap_or(&recipe.result.item_id);
                 if let Some(target_item) = Item::from_registry_key(res_key) {
-                    return Some(base.transmute_copy(target_item, recipe.result.count));
+                    return crate::crafting::crafting_screen_handler::finish_smithing(
+                        &recipe.recipe_id,
+                        &[template.clone(), base.clone(), addition.clone()],
+                        base.transmute_copy(target_item, recipe.result.count),
+                    );
                 }
             }
         }
@@ -397,11 +401,13 @@ impl ScreenHandler for SmithingTableScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        self.update_output();
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.update_output();
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+        self.update_output();
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };

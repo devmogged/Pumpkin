@@ -2123,9 +2123,9 @@ impl Player {
         if slot_index == self.inventory.get_selected_slot() as usize {
             self.living_entity
                 .send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
-        } else if slot_index == PlayerInventory::OFF_HAND_SLOT {
+        } else if let Some(slot) = self.inventory.equipment_slots.get(&slot_index) {
             self.living_entity
-                .send_equipment_changes(&[(EquipmentSlot::OFF_HAND, stack)]);
+                .send_equipment_changes(&[(slot.clone(), stack)]);
         }
     }
 
@@ -9999,6 +9999,14 @@ impl InventoryPlayer for Player {
             || pumpkin_data::recipes::get_recipe_experience(recipe),
             |server| server.recipe_manager.cooking_experience(recipe),
         )
+    }
+
+    fn can_cook(
+        &self,
+        item: &pumpkin_data::item::Item,
+        kind: pumpkin_data::recipes::CookingRecipeKind,
+    ) -> bool {
+        crate::server::recipe::cooking_recipe(&self.world(), item, kind).is_some()
     }
 
     fn award_experience(&self, amount: i32) {
