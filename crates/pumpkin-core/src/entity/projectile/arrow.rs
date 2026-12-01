@@ -14,7 +14,9 @@ use crate::{
 use bytes::BufMut;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::{BlocksAttacksImpl, EquipmentSlot, PotionDurationScaleImpl};
+use pumpkin_data::data_component_impl::{
+    BlocksAttacksImpl, EquipmentSlot, PotionDurationScaleImpl,
+};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -544,7 +546,11 @@ impl EntityBase for ArrowEntity {
                 ProjectileHit::Entity { entity, .. } => Some(entity.as_ref()),
                 ProjectileHit::Block { .. } => None,
             };
-            if ammo.before_impact.as_ref().is_some_and(|callback| callback(self, target)) {
+            if ammo
+                .before_impact
+                .as_ref()
+                .is_some_and(|callback| callback(self, target))
+            {
                 self.entity.remove();
                 return;
             }
@@ -792,14 +798,29 @@ impl ArrowEntity {
                 let (bonus, wear) = post_hit(
                     target,
                     self.get_base_damage(),
-                    target.get_mob().is_some_and(|mob| mob.can_breathe_underwater()),
+                    target
+                        .get_mob()
+                        .is_some_and(|mob| mob.can_breathe_underwater()),
                 );
-                if wear > 0 && let Some(player) = target.get_player() {
-                    let hand = *living.active_hand.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if wear > 0
+                    && let Some(player) = target.get_player()
+                {
+                    let hand = *living
+                        .active_hand
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(hand) = hand
-                        && player.inventory.get_stack_in_hand(hand).get_data_component::<BlocksAttacksImpl>().is_some()
+                        && player
+                            .inventory
+                            .get_stack_in_hand(hand)
+                            .get_data_component::<BlocksAttacksImpl>()
+                            .is_some()
                     {
-                        let slot = if hand == pumpkin_util::Hand::Left { EquipmentSlot::OFF_HAND } else { EquipmentSlot::MAIN_HAND };
+                        let slot = if hand == pumpkin_util::Hand::Left {
+                            EquipmentSlot::OFF_HAND
+                        } else {
+                            EquipmentSlot::MAIN_HAND
+                        };
                         if player.damage_item_in_slot(&slot, wear.min(i32::MAX as u32) as i32)
                             && player.inventory.get_stack_in_hand(hand).is_empty()
                         {
@@ -808,7 +829,14 @@ impl ArrowEntity {
                     }
                 }
                 if bonus.is_finite() && bonus > 0.0 {
-                    target.damage_with_context(target, bonus, DamageType::ARROW, None, Some(self), Some(source));
+                    target.damage_with_context(
+                        target,
+                        bonus,
+                        DamageType::ARROW,
+                        None,
+                        Some(self),
+                        Some(source),
+                    );
                 }
             }
         }
