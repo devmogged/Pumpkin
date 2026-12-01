@@ -58,6 +58,20 @@ pub trait InteractionBehavior: Send + Sync {
     fn tick(&self, carrier: &InteractionEntity);
     fn interact(&self, carrier: &InteractionEntity, player: &Player) -> bool;
     fn removed(&self, carrier: &InteractionEntity, reason: RemovalReason);
+    fn accepts_damage(&self) -> bool {
+        false
+    }
+    fn damage(
+        &self,
+        _carrier: &InteractionEntity,
+        _amount: f32,
+        _damage_type: DamageType,
+        _position: Option<Vector3<f64>>,
+        _source: Option<&dyn EntityBase>,
+        _cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        false
+    }
 }
 
 impl InteractionEntity {
@@ -320,7 +334,11 @@ impl EntityBase for InteractionEntity {
     }
 
     fn can_be_hit_by_projectile(&self) -> bool {
-        false
+        !self.entity.is_removed()
+            && self
+                .behavior
+                .get()
+                .is_some_and(|behavior| behavior.accepts_damage())
     }
 
     fn is_immune_to_explosion(&self) -> bool {
@@ -330,12 +348,23 @@ impl EntityBase for InteractionEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
-        _damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        if self
+            .behavior
+            .get()
+            .is_some_and(|behavior| behavior.accepts_damage())
+        {
+            return amount.is_finite()
+                && amount > 0.0
+                && self.run(false, |behavior| {
+                    behavior.damage(self, amount, damage_type, position, source, cause)
+                });
+        }
         let player = source
             .or(cause)
             .and_then(|e| e.cast_any().downcast_ref::<Player>());

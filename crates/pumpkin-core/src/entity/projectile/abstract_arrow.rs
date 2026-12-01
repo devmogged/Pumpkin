@@ -417,7 +417,7 @@ pub fn get_many_entity_hit_result(
         }
         let nearest = super::hit_boxes(candidate.get_entity())
             .into_iter()
-            .filter_map(|(bounds, multiplier)| {
+            .filter_map(|(bounds, multiplier, _)| {
                 if let Some(hit) = bounds.clip(from, to) {
                     return Some((hit, multiplier));
                 }

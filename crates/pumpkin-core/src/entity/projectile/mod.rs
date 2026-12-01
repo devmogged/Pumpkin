@@ -625,6 +625,18 @@ pub fn trace_projectile_ordered(
     margin: f64,
     block_first: bool,
 ) -> Option<ProjectileHit> {
+    trace_projectile_with_region(projectile, can_hit_entity, clip_block, margin, block_first).0
+}
+
+/// The same ordered trace, with the index of the intersected multipart region.
+/// Ordinary entity boxes and block hits have no region index.
+pub fn trace_projectile_with_region(
+    projectile: &dyn EntityBase,
+    can_hit_entity: impl Fn(&dyn EntityBase) -> bool,
+    clip_block: ClipBlock,
+    margin: f64,
+    block_first: bool,
+) -> (Option<ProjectileHit>, Option<usize>) {
     let entity = projectile.get_entity();
     let world = entity.world.load();
     let delta = entity.velocity.load();
@@ -634,7 +646,7 @@ pub fn trace_projectile_ordered(
 
     let (block_hit, world_border) =
         world.clip_including_border(&ClipContext::new(from, to, clip_block, ClipFluid::None));
-    let mut hit = block_hit.is_hit().then(|| {
+    let hit = block_hit.is_hit().then(|| {
         to = block_hit.location;
         ProjectileHit::Block {
             pos: block_hit.block_pos,
@@ -645,7 +657,7 @@ pub fn trace_projectile_ordered(
         }
     });
     if block_first && hit.is_some() {
-        return hit;
+        return (hit, None);
     }
 
     let search_box = entity
@@ -653,7 +665,7 @@ pub fn trace_projectile_ordered(
         .load()
         .expand_towards(delta.x, delta.y, delta.z)
         .expand_all(1.0);
-    if let Some((entity, hit_pos, multiplier)) = nearest_entity_hit(
+    if let Some(((entity, hit_pos, multiplier), region)) = nearest_entity_contact(
         entity,
         &world,
         &search_box,
@@ -662,14 +674,49 @@ pub fn trace_projectile_ordered(
         margin,
         can_hit_entity,
     ) {
-        hit = Some(ProjectileHit::Entity {
-            entity,
-            hit_pos,
-            normal,
-            multiplier,
-        });
+        return (
+            Some(ProjectileHit::Entity {
+                entity,
+                hit_pos,
+                normal,
+                multiplier,
+            }),
+            region,
+        );
     }
-    hit
+    (hit, None)
+}
+
+/// Apply only native block impact and the projectile-land game event, without
+/// invoking the controlled carrier's own projectile effects.
+pub fn controlled_block_impact(projectile: &dyn EntityBase, hit: &ProjectileHit) {
+    let ProjectileHit::Block {
+        pos,
+        hit_pos,
+        world_border: false,
+        ..
+    } = hit
+    else {
+        return;
+    };
+    let world = projectile.get_entity().world.load();
+    let Some(server) = world.server.upgrade() else {
+        return;
+    };
+    if !world.is_loaded(pos) {
+        return;
+    }
+    let (block, state) = world.get_block_and_state(pos);
+    world
+        .block_registry
+        .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, &server);
+    world.emit_game_event_with_context(
+        GameEvent::ProjectileLand.name(),
+        pos.to_centered_f64(),
+        &GameEventContext {
+            source_entity: Some(projectile),
+        },
+    );
 }
 
 /// Every entity and player whose box touches `search_box`.
@@ -694,21 +741,23 @@ fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBas
 
 /// Parent-relative parts replace the pick box of a multipart mob. Each projectile can
 /// hit its parent only once, even when several regions overlap.
-fn hit_boxes(entity: &Entity) -> Vec<(BoundingBox, f32)> {
+fn hit_boxes(entity: &Entity) -> Vec<(BoundingBox, f32, Option<usize>)> {
     let parts = entity
         .multipart_regions
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if parts.is_empty() {
-        return vec![(entity.bounding_box.load(), 1.0)];
+        return vec![(entity.bounding_box.load(), 1.0, None)];
     }
     let pos = entity.pos.load();
     parts
         .iter()
-        .map(|(bounds, multiplier)| {
+        .enumerate()
+        .map(|(index, (bounds, multiplier))| {
             (
                 BoundingBox::new(bounds.min + pos, bounds.max + pos),
                 *multiplier,
+                Some(index),
             )
         })
         .collect()
@@ -726,6 +775,19 @@ fn nearest_entity_hit(
     margin: f64,
     can_hit: impl Fn(&dyn EntityBase) -> bool,
 ) -> Option<EntityHit> {
+    nearest_entity_contact(projectile, world, search_box, from, to, margin, can_hit)
+        .map(|(hit, _)| hit)
+}
+
+fn nearest_entity_contact(
+    projectile: &Entity,
+    world: &World,
+    search_box: &BoundingBox,
+    from: Vector3<f64>,
+    to: Vector3<f64>,
+    margin: f64,
+    can_hit: impl Fn(&dyn EntityBase) -> bool,
+) -> Option<(EntityHit, Option<usize>)> {
     let mut nearest = None;
     let mut nearest_distance = f64::MAX;
     for candidate in entities_in(world, search_box) {
@@ -733,12 +795,12 @@ fn nearest_entity_hit(
         {
             continue;
         }
-        for (bounds, multiplier) in hit_boxes(candidate.get_entity()) {
+        for (bounds, multiplier, region) in hit_boxes(candidate.get_entity()) {
             if let Some(location) = bounds.expand_all(margin).clip(from, to) {
                 let distance = from.squared_distance_to_vec(&location);
                 if distance < nearest_distance {
                     nearest_distance = distance;
-                    nearest = Some((candidate.clone(), location, multiplier));
+                    nearest = Some(((candidate.clone(), location, multiplier), region));
                 }
             }
         }
