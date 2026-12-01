@@ -5613,6 +5613,14 @@ impl World {
         Ok(Some(result))
     }
 
+    /// Try rather than wait: a synchronous native callback may be running
+    /// on the simulation pool while an unload or save owns this gate.
+    /// Retain the guard across preimage capture, journal commit and live
+    /// publication. This fences lifecycle I/O, not arbitrary entity writes.
+    pub fn try_entity_checkpoint(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.entity_checkpoint_gate.try_lock().ok()
+    }
+
     /// Apply a startup journal edit to a dormant chunk. Never overwrite a
     /// different image, instantiate an entity, or manufacture a missing
     /// identity when the index is incomplete.
