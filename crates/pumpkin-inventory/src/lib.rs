@@ -62,6 +62,7 @@ pub mod smithing_table_screen_handler;
 pub mod stonecutter_screen_handler;
 pub mod sync_handler;
 pub mod viewer;
+pub mod wide_stack;
 pub mod window_property;
 
 use rustc_hash::FxHashMap;
