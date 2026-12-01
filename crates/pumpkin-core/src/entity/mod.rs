@@ -1823,6 +1823,9 @@ pub struct Entity {
     pub last_sent_velocity: AtomicCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
     pub custom_data: std::sync::Mutex<NbtCompound>,
+    /// Ordinary writers share this gate; a durable transfer takes it
+    /// exclusively and must never wait for a participant while holding it.
+    checkpoint_mutation: std::sync::RwLock<()>,
 }
 
 /// Entity bounds that keep the world's spatial queries current when written.
@@ -2094,6 +2097,7 @@ impl Entity {
             last_sent_pos: AtomicCell::new(position),
             last_sent_velocity: AtomicCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
+            checkpoint_mutation: std::sync::RwLock::new(()),
         }
     }
 
@@ -2494,6 +2498,7 @@ impl Entity {
     ///
     /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
+        let _mutation = self.checkpoint_mutation();
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
@@ -6681,7 +6686,21 @@ impl Entity {
         self.movement_multiplier.store(multiplier);
     }
 
+    /// Acquire shared access for an ordinary mutation. Exclusive checkpoint
+    /// acquisition is nonblocking, so nested shared mutation cannot wait on
+    /// a queued exclusive writer.
+    pub fn checkpoint_mutation(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.checkpoint_mutation.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The journal caller must hold the world's lifecycle checkpoint guard
+    /// before this, and try-lock the participant's own data/inventory locks.
+    pub fn try_checkpoint_mutation(&self) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
+        self.checkpoint_mutation.try_write().ok()
+    }
+
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: NbtTag) {
+        let _mutation = self.checkpoint_mutation();
         let mut custom_data = self
             .custom_data
             .lock()
@@ -6715,6 +6734,7 @@ impl Entity {
     }
 
     pub fn remove_custom_data(&self, namespace: &str, key: &str) {
+        let _mutation = self.checkpoint_mutation();
         let mut custom_data = self
             .custom_data
             .lock()
