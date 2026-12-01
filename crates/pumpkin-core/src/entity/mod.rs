@@ -5170,6 +5170,11 @@ impl Entity {
         self.fire_leash_event(&holder) && self.attach_leash(&holder)
     }
 
+    /// Initial attachment that cannot overwrite a concurrently attached leash.
+    pub fn leash_to_if_free(&self, holder: &Arc<dyn EntityBase>) -> bool {
+        !self.has_leash_data() && self.fire_leash_event(holder) && self.attach_leash_if_free(holder)
+    }
+
     /// Moves the leash to `holder` only while `expected_holder_id` still holds it. The check and
     /// the swap happen under one lock, so concurrent transfers (players' packets are handled in
     /// parallel) cannot both win. Returns whether the leash moved.
@@ -5506,6 +5511,28 @@ impl Entity {
         }
         self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         true
+    }
+
+    /// Detach the observed connection, optionally dropping its lead. A stale
+    /// connection (expired weak holder) is represented by None.
+    pub fn detach_observed_leash(&self, holder: Option<i32>, drop_lead: bool) -> bool {
+        let removed = match holder {
+            Some(id) => self.unleash_held_by(Some(id)),
+            None => self.fire_unleash_events(None) && self.take_expired_leash(),
+        };
+        if removed && drop_lead {
+            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        }
+        removed
+    }
+
+    /// Distinguish no connection from an expired holder under a single lock.
+    pub fn leash_connection(&self) -> Option<Option<Arc<dyn EntityBase>>> {
+        self.leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(Weak::upgrade)
     }
 
     fn take_expired_leash(&self) -> bool {
