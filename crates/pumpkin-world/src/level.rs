@@ -970,6 +970,29 @@ impl Level {
         }
     }
 
+    /// Fetch the canonical entity chunk without treating a read error as an
+    /// empty region. The caller must retain the chunk while writing it.
+    pub async fn get_entity_chunk_checked(
+        &self,
+        pos: Vector2<i32>,
+    ) -> Result<SyncEntityChunk, ChunkReadingError> {
+        if let Some(chunk) = self.get_entity_chunk_sync(&pos) {
+            return Ok(chunk);
+        }
+        let chunk = match self.load_single_entity_chunk(pos).await {
+            Ok((chunk, _)) => chunk,
+            Err(ChunkReadingError::ChunkNotExist) => Arc::new(ChunkEntityData {
+                x: pos.x,
+                z: pos.y,
+                data: std::sync::Mutex::new(Vec::new()),
+                live: AtomicBool::new(false),
+                dirty: AtomicBool::new(false),
+            }),
+            Err(error) => return Err(error),
+        };
+        Ok(self.cache_entity_chunk(pos, chunk))
+    }
+
     pub fn get_block_state(&self, position: &BlockPos) -> BlockStateId {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         let id = self

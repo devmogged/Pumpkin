@@ -1643,7 +1643,7 @@ impl GameTestWorld for ServerGameTestWorld {
                     self.ensure_chunk_loaded(&BlockPos::new(chunk_x * 16, 0, chunk_z * 16))
                         .await;
                     let chunk = self.world.level.get_entity_chunk(pos).await;
-                    self.world.activate_entity_chunk(&chunk);
+                    self.world.activate_entity_chunk(&chunk).await;
                 }
             }
         }

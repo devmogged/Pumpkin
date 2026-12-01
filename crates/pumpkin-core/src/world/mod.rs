@@ -250,6 +250,8 @@ pub struct World {
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
+    // Serialize durable entity publication with activation and chunk snapshots.
+    entity_checkpoint_gate: tokio::sync::Mutex<()>,
     multipart_entities: DashMap<i32, Weak<dyn EntityBase>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
@@ -326,6 +328,16 @@ impl Eq for World {}
 pub type EntityAddedHook = fn(&World, &Arc<dyn EntityBase>);
 
 static ENTITY_ADDED: std::sync::OnceLock<EntityAddedHook> = std::sync::OnceLock::new();
+
+/// A marked entity record is not live while its external transaction owns it.
+pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
+type DurableEntityPending = fn(&World, Uuid) -> bool;
+static DURABLE_ENTITY_PENDING: std::sync::OnceLock<DurableEntityPending> =
+    std::sync::OnceLock::new();
+
+pub fn install_durable_entity_pending_hook(hook: DurableEntityPending) -> bool {
+    DURABLE_ENTITY_PENDING.set(hook).is_ok()
+}
 
 /// Set the hook the embedder runs for every entity that joins a world. Only the first call
 /// installs it.
@@ -483,6 +495,7 @@ impl World {
             level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
+            entity_checkpoint_gate: tokio::sync::Mutex::new(()),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
@@ -704,7 +717,7 @@ impl World {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .contains_key(&pos);
                     if still_forced {
-                        world.activate_entity_chunk(&chunk);
+                        world.activate_entity_chunk(&chunk).await;
                     }
                     world
                         .pending_forced_entity_chunks
@@ -876,9 +889,12 @@ impl World {
 
     pub async fn shutdown(&self) {
         self.save_forced_chunks().await;
-        let entities = self.entities.load_full();
-        self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
-            .await;
+        {
+            let _gate = self.entity_checkpoint_gate.lock().await;
+            let entities = self.entities.load_full();
+            self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
+                .await;
+        }
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
@@ -5181,7 +5197,7 @@ impl World {
                     continue 'main;
                 }
 
-                if let Some(entities) = world.activate_entity_chunk(&chunk) {
+                if let Some(entities) = world.activate_entity_chunk(&chunk).await {
                     for entity in entities {
                         player.try_restore_vehicle(&entity);
                     }
@@ -5200,10 +5216,11 @@ impl World {
     }
 
     /// Makes saved entities in a loaded chunk live once.
-    pub(crate) fn activate_entity_chunk(
+    pub(crate) async fn activate_entity_chunk(
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
+        let _gate = self.entity_checkpoint_gate.lock().await;
         let mut data = chunk
             .data
             .lock()
@@ -5215,6 +5232,17 @@ impl World {
         let entity_nbts = std::mem::take(&mut *data);
         let mut entities = Vec::new();
         for entity_nbt in &entity_nbts {
+            let durable = entity_nbt.get_bool(DURABLE_ENTITY_MARKER) == Some(true);
+            if durable
+                && entity_nbt.get_uuid("UUID").is_none_or(|id| {
+                    DURABLE_ENTITY_PENDING
+                        .get()
+                        .is_none_or(|hook| hook(self, id))
+                })
+            {
+                data.push(entity_nbt.clone());
+                continue;
+            }
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
             };
@@ -5225,13 +5253,99 @@ impl World {
                 }
 
                 // Residual velocity from a saved item drop is stale on the client.
-                entity.get_entity().velocity.store(Vector3::default());
+                if !durable {
+                    entity.get_entity().velocity.store(Vector3::default());
+                }
                 self.add_entity_silent(entity.clone());
                 entities.push(entity);
             }
         }
         chunk.live.store(true, Ordering::Release);
         Some(entities)
+    }
+
+    /// Persist a fenced item record, acknowledge its external transaction, and
+    /// only then allow it to enter the live entity set. An unacknowledged
+    /// record is preserved by chunk activation and ordinary snapshots.
+    pub async fn publish_durable_entity(
+        self: &Arc<Self>,
+        record: &NbtCompound,
+        acknowledge: impl FnOnce() -> bool + Send,
+    ) -> bool {
+        let Some(id) = record.get_uuid("UUID") else {
+            return false;
+        };
+        if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
+            || record.get_string("id") != Some("minecraft:item")
+        {
+            return false;
+        }
+        let Some(entity) = load_entity_from_nbt(record, Vector3::default(), self) else {
+            return false;
+        };
+        let pos = entity.get_entity().chunk_pos.load();
+        let _gate = self.entity_checkpoint_gate.lock().await;
+        let _ticket = DurableEntityTicket::new(&self.level, pos);
+        if self.get_entity_by_uuid(id).is_some() {
+            return false;
+        }
+        let Ok(chunk) = self.level.get_entity_chunk_checked(pos).await else {
+            return false;
+        };
+        if chunk.live.load(Ordering::Acquire) {
+            // A region write must include the current live population, not the
+            // stale serialized snapshot from a prior autosave.
+            let entities = self.entities.load_full();
+            let local: Vec<_> = entities
+                .iter()
+                .filter(|e| e.get_entity().chunk_pos.load() == pos)
+                .cloned()
+                .collect();
+            self.save_entities_by_chunk(&local, [pos], false).await;
+        }
+        {
+            let mut data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut matching = data
+                .iter()
+                .filter(|entry| entry.get_uuid("UUID") == Some(id));
+            if let Some(existing) = matching.next() {
+                if existing != record || matching.next().is_some() {
+                    return false;
+                }
+            } else {
+                data.push(record.clone());
+            }
+            chunk.mark_dirty(true);
+        }
+        if self
+            .level
+            .write_entity_chunk_durable(pos, chunk.clone())
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        if !acknowledge() {
+            return false;
+        }
+        // For a dormant chunk the acknowledged disk record will become live
+        // when a player watches it. For a live chunk, replace the fenced
+        // record with its live counterpart under the same gate.
+        if chunk.live.load(Ordering::Acquire) {
+            entity.init_data_tracker();
+            if !self.add_entity_silent(entity) {
+                return false;
+            }
+            let mut data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            data.retain(|entry| entry.get_uuid("UUID") != Some(id));
+        }
+        true
     }
 
     /// Gets a `Player` by an entity id
@@ -6073,6 +6187,7 @@ impl World {
         &self,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
+        let _gate = self.entity_checkpoint_gate.lock().await;
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
@@ -8814,9 +8929,12 @@ impl World {
 
     pub async fn save(&self) {
         self.save_forced_chunks().await;
-        let entities = self.entities.load_full();
-        self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
-            .await;
+        {
+            let _gate = self.entity_checkpoint_gate.lock().await;
+            let entities = self.entities.load_full();
+            self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
+                .await;
+        }
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
@@ -9382,12 +9500,51 @@ fn saved_chunk_pos(entity: &dyn EntityBase) -> Vector2<i32> {
     })
 }
 
-/// A live chunk's records were already spawned, so `fresh` replaces them. Otherwise the
-/// records are the only copy of unspawned entities, so they stay and are only replaced by UUID.
+struct DurableEntityTicket<'a> {
+    level: &'a Level,
+    pos: Vector2<i32>,
+}
+
+impl<'a> DurableEntityTicket<'a> {
+    fn new(level: &'a Level, pos: Vector2<i32>) -> Self {
+        let mut loading = level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.add_ticket(
+            pos,
+            pumpkin_world::chunk_system::ChunkLoading::MAX_LEVEL - 1,
+        );
+        loading.send_change();
+        Self { level, pos }
+    }
+}
+
+impl Drop for DurableEntityTicket<'_> {
+    fn drop(&mut self) {
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.remove_ticket(
+            self.pos,
+            pumpkin_world::chunk_system::ChunkLoading::MAX_LEVEL - 1,
+        );
+        loading.send_change();
+    }
+}
+
+/// Live snapshots replace old records except for fenced publications.
+/// Dormant records remain authoritative and are only replaced by UUID.
 fn merge_entity_records(data: &mut Vec<NbtCompound>, live: bool, fresh: Vec<NbtCompound>) {
     if live {
-        *data = fresh;
-        return;
+        // Fenced records have not joined the live set yet.
+        data.retain(|record| record.get_bool(DURABLE_ENTITY_MARKER) == Some(true));
+        if data.is_empty() {
+            *data = fresh;
+            return;
+        }
     }
 
     for record in fresh {
@@ -9488,6 +9645,26 @@ mod tests {
 
         merge_entity_records(&mut data, true, Vec::new());
 
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn live_entity_snapshots_preserve_fenced_publication_until_acknowledged() {
+        let pending = Uuid::from_u128(1);
+        let mut fenced = record(Some(pending), "minecraft:item");
+        fenced.put_bool(super::DURABLE_ENTITY_MARKER, true);
+        let mut data = vec![
+            record(Some(Uuid::from_u128(2)), "minecraft:piglin"),
+            fenced.clone(),
+        ];
+        for _ in 0..3 {
+            merge_entity_records(&mut data, true, Vec::new());
+            assert_eq!(data, vec![fenced.clone()]);
+        }
+        let live = record(Some(pending), "minecraft:item");
+        merge_entity_records(&mut data, true, vec![live.clone()]);
+        assert_eq!(data, vec![live]);
+        merge_entity_records(&mut data, true, Vec::new());
         assert!(data.is_empty());
     }
 
@@ -9736,7 +9913,7 @@ mod tests {
         let pos = Vector2::new(0, 0);
         world.level.mark_chunks_as_newly_watched(&[pos]);
         let chunk = world.level.get_entity_chunk(pos).await;
-        assert!(world.activate_entity_chunk(&chunk).is_some());
+        assert!(world.activate_entity_chunk(&chunk).await.is_some());
         let cow = CowEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),

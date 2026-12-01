@@ -6518,6 +6518,12 @@ impl Player {
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
+        self.record_drop_stats(&item_stack);
+        let item_entity = Arc::new(self.prepare_drop_entity(Uuid::new_v4(), item_stack));
+        self.world().spawn_entity(item_entity);
+    }
+
+    fn record_drop_stats(&self, item_stack: &ItemStack) {
         self.increment_stat(
             statistics::StatisticCategory::Dropped,
             item_stack.item.id as i32,
@@ -6527,9 +6533,14 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
+    }
+
+    /// Construct the ordinary thrown item with a caller-supplied identity,
+    /// without spawning it or changing player statistics.
+    pub fn prepare_drop_entity(&self, id: Uuid, item_stack: ItemStack) -> ItemEntity {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
-        let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);
+        let entity = Entity::from_uuid(id, self.world(), item_pos, &EntityType::ITEM);
 
         let pitch = f64::from(self.living_entity.entity.pitch.load()).to_radians();
         let yaw = f64::from(self.living_entity.entity.yaw.load()).to_radians();
@@ -6548,10 +6559,7 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(
-            entity, item_stack, velocity, 40,
-        ));
-        self.world().spawn_entity(item_entity);
+        ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
@@ -9553,6 +9561,10 @@ impl InventoryPlayer for Player {
 
     fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
         self.drop_item(item);
+    }
+
+    fn record_durable_menu_drop(&self, item: &ItemStack) {
+        self.record_drop_stats(item);
     }
 
     fn has_infinite_materials(&self) -> bool {
