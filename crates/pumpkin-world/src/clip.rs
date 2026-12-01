@@ -1,4 +1,4 @@
-use pumpkin_data::block_properties::{BlockProperties, FacingHopper, HopperLikeProperties};
+use pumpkin_data::block_properties::{FacingHopper, HopperLikeProperties};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
@@ -552,6 +552,54 @@ mod tests {
     use super::*;
     use pumpkin_data::BlockStateId;
     use rustc_hash::FxHashMap;
+
+    #[test]
+    fn filtered_outline_uses_exact_inside_and_endpoint_rules() {
+        let pos = BlockPos::new(3, 0, 0);
+        let state = Block::STONE.default_state;
+        let end = Vector3::new(3.0, 0.5, 0.5);
+        let from = Vector3::new(0.5, 0.5, 0.5);
+        assert!(clip_outline_with_interaction_override(state, &pos, from, end).is_none());
+        let hit =
+            clip_outline_with_interaction_override(state, &pos, from, Vector3::new(5.5, 0.5, 0.5))
+                .unwrap();
+        assert_eq!(hit.location, end);
+        assert_eq!(hit.direction, BlockDirection::West);
+        assert!(!hit.is_inside);
+        let inside = clip_outline_with_interaction_override(
+            state,
+            &pos,
+            Vector3::new(3.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+        )
+        .unwrap();
+        assert!(inside.is_inside);
+        assert!((inside.location.x - 3.502).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cauldron_interaction_overrides_only_face() {
+        let pos = BlockPos::new(0, 0, 0);
+        let hit = clip_outline_with_interaction_override(
+            Block::CAULDRON.default_state,
+            &pos,
+            Vector3::new(0.5, 2.0, 0.5),
+            Vector3::new(1.0, 0.4, 0.5),
+        )
+        .unwrap();
+        assert_eq!(hit.direction, BlockDirection::Up);
+        assert!((hit.location.x - 0.875).abs() < 1e-12);
+        assert!((hit.location.y - 0.8).abs() < 1e-12);
+        assert!(
+            clip_outline_with_interaction_override(
+                Block::CAULDRON.default_state,
+                &pos,
+                Vector3::new(0.5, 2.0, 0.5),
+                Vector3::new(0.5, 0.5, 0.5),
+            )
+            .is_none()
+        );
+    }
 
     struct TestWorld {
         blocks: FxHashMap<BlockPos, BlockStateId>,
