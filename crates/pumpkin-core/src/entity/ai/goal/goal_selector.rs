@@ -184,7 +184,11 @@ impl GoalSelector {
     }
 
     /// Retire registrations of this native goal type, optionally at one priority.
-    pub fn remove_native_goal<G: Goal + 'static>(&self, mob: &dyn Mob, priority: Option<u8>) -> usize {
+    pub fn remove_native_goal<G: Goal + 'static>(
+        &self,
+        mob: &dyn Mob,
+        priority: Option<u8>,
+    ) -> usize {
         let retired = self.retire_matching(|entry| {
             !entry.managed
                 && entry.type_id == TypeId::of::<G>()
@@ -639,9 +643,16 @@ mod tests {
         let second = Arc::new(Counts::default());
         mob.0.add_goal(1, count_goal(first.clone()));
         mob.0.add_goal(2, count_goal(second.clone()));
-        mob.0.goals_selector.add_managed_goal(3, Box::new(KeyedGoal));
+        mob.0
+            .goals_selector
+            .add_managed_goal(3, Box::new(KeyedGoal));
         mob.0.server_ai_step(&mob, &mob);
-        assert_eq!(mob.0.goals_selector.remove_native_goal::<CountGoal>(&mob, Some(1)), 1);
+        assert_eq!(
+            mob.0
+                .goals_selector
+                .remove_native_goal::<CountGoal>(&mob, Some(1)),
+            1
+        );
         assert_eq!(first.stops.load(Ordering::Relaxed), 1);
         assert_eq!(second.stops.load(Ordering::Relaxed), 0);
         assert_eq!(mob.0.goals_selector.clear_native_goals(&mob), 1);

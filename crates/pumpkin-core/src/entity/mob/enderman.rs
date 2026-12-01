@@ -307,7 +307,8 @@ impl EndermanEntity {
                 );
             }
         }
-        self.mob_entity.notify_target_change(current_target_id, target_id);
+        self.mob_entity
+            .notify_target_change(current_target_id, target_id);
     }
 
     pub fn set_creepy(&self, creepy: bool) {

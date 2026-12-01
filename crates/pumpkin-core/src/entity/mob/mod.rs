@@ -920,7 +920,9 @@ impl MobEntity {
     }
 
     fn notify_target_change(&self, previous: Option<i32>, next: Option<i32>) {
-        if previous != next && let Some(hook) = TARGET_CHANGE_HOOK.get() {
+        if previous != next
+            && let Some(hook) = TARGET_CHANGE_HOOK.get()
+        {
             hook(self, previous, next);
         }
     }
