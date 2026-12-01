@@ -142,7 +142,7 @@ pub struct MobEntity {
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
     pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
-    pub target: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    target: std::sync::Mutex<Option<(i32, Weak<dyn EntityBase>)>>,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
     pub sensing: std::sync::Mutex<Sensing>,
     pub move_control: std::sync::Mutex<Box<dyn MoveControlTrait>>,
@@ -904,30 +904,39 @@ impl MobEntity {
         reason = "matches Mob::apply_mob_target and Wasm host callers"
     )]
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
+        let (previous, next) = self.replace_target(target.as_ref());
+        self.notify_target_change(previous, next);
+    }
+
+    fn replace_target(&self, target: Option<&Arc<dyn EntityBase>>) -> (Option<i32>, Option<i32>) {
         let mut t = self
             .target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let previous = t
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .map(|entity| entity.get_entity().entity_id);
-        let next = target.as_ref().map(|entity| entity.get_entity().entity_id);
-        *t = target.as_ref().map(Arc::downgrade);
-        drop(t);
+        let previous = t.as_ref().map(|(id, _)| *id);
+        let next = target.map(|entity| entity.get_entity().entity_id);
+        *t = target.map(|entity| (entity.get_entity().entity_id, Arc::downgrade(entity)));
+        (previous, next)
+    }
+
+    fn notify_target_change(&self, previous: Option<i32>, next: Option<i32>) {
         if previous != next && let Some(hook) = TARGET_CHANGE_HOOK.get() {
             hook(self, previous, next);
         }
     }
 
-    /// The target, checked again on every read so a player who turns creative is dropped.
-    pub fn get_target(&self) -> Option<Arc<dyn EntityBase>> {
-        let target = self
-            .target
+    /// The stored weak target, including targets no longer valid for combat.
+    pub(crate) fn raw_target(&self) -> Option<Weak<dyn EntityBase>> {
+        self.target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .and_then(Weak::upgrade)?;
+            .map(|(_, target)| target.clone())
+    }
+
+    /// The target, checked again on every read so a player who turns creative is dropped.
+    pub fn get_target(&self) -> Option<Arc<dyn EntityBase>> {
+        let target = self.raw_target()?.upgrade()?;
         (EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
             && self.living_entity.can_attack(target.as_ref()))
         .then_some(target)

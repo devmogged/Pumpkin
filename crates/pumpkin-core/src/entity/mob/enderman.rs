@@ -256,16 +256,7 @@ impl EndermanEntity {
     )]
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
         let is_some = target.is_some();
-        let mut mob_target = self
-            .mob_entity
-            .target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let target_id = target.as_ref().map(|target| target.get_entity().entity_id);
-        let current_target_id = mob_target
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .map(|target| target.get_entity().entity_id);
+        let (current_target_id, target_id) = self.mob_entity.replace_target(target.as_ref());
         // `set_mob_target` refreshes an unchanged target, which must not restart the timer.
         if current_target_id != target_id {
             let target_change_time = if is_some {
@@ -280,9 +271,6 @@ impl EndermanEntity {
             self.target_change_time
                 .store(target_change_time, Ordering::Relaxed);
         }
-        *mob_target = target.as_ref().map(Arc::downgrade);
-        drop(mob_target);
-
         if is_some {
             self.set_creepy(true);
             // Use attribute modifier instead of direct speed arithmetic
@@ -319,6 +307,7 @@ impl EndermanEntity {
                 );
             }
         }
+        self.mob_entity.notify_target_change(current_target_id, target_id);
     }
 
     pub fn set_creepy(&self, creepy: bool) {
