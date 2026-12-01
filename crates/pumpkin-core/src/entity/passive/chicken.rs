@@ -377,18 +377,26 @@ impl Mob for ChickenEntity {
     fn mob_ai_step(&self) {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
-        let on_ground = entity.on_ground.load(Ordering::Relaxed);
-        let flap_change: f32 = if on_ground { -1.0 } else { 4.0 };
-        self.flap_speed.store(
-            flap_change
-                .mul_add(0.3, self.flap_speed.load())
-                .clamp(0.0, 1.0),
-        );
-        let velocity = entity.velocity.load();
-        if !entity.on_ground.load(Ordering::Relaxed) && velocity.y < 0.0 {
-            entity.set_velocity(velocity.multiply(1.0, 0.6, 1.0));
+        if !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::FLUTTER)
+        {
+            let on_ground = entity.on_ground.load(Ordering::Relaxed);
+            let flap_change: f32 = if on_ground { -1.0 } else { 4.0 };
+            self.flap_speed.store(
+                flap_change
+                    .mul_add(0.3, self.flap_speed.load())
+                    .clamp(0.0, 1.0),
+            );
+            let velocity = entity.velocity.load();
+            if !on_ground && velocity.y < 0.0 {
+                entity.set_velocity(velocity.multiply(1.0, 0.6, 1.0));
+            }
         }
-        if entity.is_alive()
+        if !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::EGG_LAYING)
+            && entity.is_alive()
             && !living.is_dead_or_dying()
             && !self.is_baby()
             && !self.is_chicken_jockey()
@@ -413,5 +421,56 @@ impl Mob for ChickenEntity {
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
         self.animal_interact(player, item_stack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support::world, mob::carrier_behavior};
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[tokio::test]
+    async fn egg_and_flutter_overrides_are_independent() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let managed = ChickenEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::CHICKEN,
+        ));
+        let control = ChickenEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(1.5, 64.0, 0.5),
+            &EntityType::CHICKEN,
+        ));
+        for chicken in [&managed, &control] {
+            chicken
+                .get_entity()
+                .on_ground
+                .store(false, Ordering::Relaxed);
+            chicken
+                .get_entity()
+                .set_velocity(Vector3::new(0.0, -1.0, 0.0));
+            chicken.egg_lay_time.store(20, Ordering::Relaxed);
+        }
+        managed
+            .mob_entity
+            .set_carrier_overrides(carrier_behavior::EGG_LAYING);
+        control
+            .mob_entity
+            .set_carrier_overrides(carrier_behavior::FLUTTER);
+        managed.mob_ai_step();
+        control.mob_ai_step();
+        let managed_timer = managed.egg_lay_time.load(Ordering::Relaxed);
+        let control_timer = control.egg_lay_time.load(Ordering::Relaxed);
+        let managed_fall = managed.get_entity().velocity.load().y;
+        let control_fall = control.get_entity().velocity.load().y;
+        world.level.shutdown().await;
+        assert_eq!(managed_timer, 20);
+        assert_eq!(control_timer, 19);
+        assert_eq!(managed_fall, -0.6);
+        assert_eq!(control_fall, -1.0);
+        Ok(())
     }
 }

@@ -154,6 +154,13 @@ impl ArmadilloEntity {
     }
 
     pub fn switch_to_state(&self, state: ArmadilloState) {
+        if state != ArmadilloState::Idle
+            && self
+                .mob_entity
+                .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+        {
+            return;
+        }
         self.state.store(state.id(), Ordering::Relaxed);
         self.in_state_ticks.store(0, Ordering::Relaxed);
         let entity = self.get_entity();
@@ -165,7 +172,10 @@ impl ArmadilloEntity {
 
     #[must_use]
     pub fn is_scared(&self) -> bool {
-        self.get_state() != ArmadilloState::Idle
+        !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+            && self.get_state() != ArmadilloState::Idle
     }
 
     #[must_use]
@@ -186,7 +196,10 @@ impl ArmadilloEntity {
     #[must_use]
     pub fn can_stay_rolled_up_while(&self, panicking: bool) -> bool {
         let entity = self.get_entity();
-        !panicking
+        !self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+            && !panicking
             && !entity.is_in_liquid()
             && !entity.is_leashed()
             && !entity.has_vehicle()
@@ -210,7 +223,11 @@ impl ArmadilloEntity {
     }
 
     pub fn roll_up(&self) {
-        if self.is_scared() {
+        if self.is_scared()
+            || self
+                .mob_entity
+                .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+        {
             return;
         }
         self.mob_entity.stop_in_place();
@@ -421,7 +438,12 @@ impl Mob for ArmadilloEntity {
             self.mob_entity
                 .living_entity
                 .actually_hurt(caller, damage_type, source, cause, damage);
-        if self.mob_entity.is_no_ai() || self.mob_entity.living_entity.is_dead_or_dying() {
+        if self.mob_entity.is_no_ai()
+            || self.mob_entity.living_entity.is_dead_or_dying()
+            || self
+                .mob_entity
+                .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+        {
             return damage_result;
         }
         if cause
@@ -459,6 +481,13 @@ impl Mob for ArmadilloEntity {
 
     /// The tail of vanilla `tick()`, after the look control has run.
     fn post_tick(&self) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::CURL)
+            && self.get_state() != ArmadilloState::Idle
+        {
+            self.switch_to_state(ArmadilloState::Idle);
+        }
         if self.is_scared() {
             // `get_max_head_rotation` is 0 while scared, so the head stays on the body.
             let entity = self.get_entity();
@@ -541,6 +570,26 @@ mod tests {
             Vector3::new(x, y, 0.5),
             &EntityType::ZOMBIE,
         ))
+    }
+
+    #[tokio::test]
+    async fn curl_override_prevents_native_shell_state() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let managed = armadillo(&world);
+        let vanilla = armadillo(&world);
+        managed
+            .mob_entity
+            .set_carrier_overrides(crate::entity::mob::carrier_behavior::CURL);
+        managed.roll_up();
+        managed.switch_to_state(ArmadilloState::Scared);
+        vanilla.roll_up();
+        let managed_state = managed.get_state();
+        let vanilla_state = vanilla.get_state();
+        world.level.shutdown().await;
+        assert_eq!(managed_state, ArmadilloState::Idle);
+        assert_eq!(vanilla_state, ArmadilloState::Rolling);
+        Ok(())
     }
 
     #[tokio::test]
