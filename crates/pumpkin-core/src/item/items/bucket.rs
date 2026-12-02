@@ -409,6 +409,14 @@ fn try_place_powder_snow(
 }
 
 fn can_waterlog(block: &Block, state: &BlockState) -> bool {
+    if !state.id.is_vanilla()
+        && let Some(allowed) =
+            pumpkin_data::content::state(state.id.as_u32()).and_then(|entry| entry.water_fill)
+    {
+        return allowed
+            && !state.is_waterlogged()
+            && block.set_waterlogged(state.id, true).is_some();
+    }
     !state.is_waterlogged()
         && block.properties(state.id).is_some_and(|properties| {
             let properties = properties.to_props();

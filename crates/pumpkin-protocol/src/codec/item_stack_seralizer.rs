@@ -979,6 +979,8 @@ mod content_tests {
                     properties: std::collections::BTreeMap::new(),
                     physical: Block::STONE.default_state,
                     luminance: None,
+                    face_support: None,
+                    water_fill: None,
                     carrier: carrier.id,
                     carrier_replacement: Some(Block::NOTE_BLOCK.states[1].id),
                     shape: Vec::new(),

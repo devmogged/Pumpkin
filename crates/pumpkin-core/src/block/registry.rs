@@ -947,6 +947,12 @@ impl BlockRegistry {
             use_item_on,
         );
 
+        // A native placement selector may reject a candidate. Abort before the
+        // component override, collision checks, mutation or held-item debit.
+        if new_state == BlockStateId::AIR && placed_block.id.as_u16() >= BlockId::COUNT {
+            return Ok(None);
+        }
+
         if let Some(ref stack) = held_stack
             && let Some(block_state_comp) =
                 stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()

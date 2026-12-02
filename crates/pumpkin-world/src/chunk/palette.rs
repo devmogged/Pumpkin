@@ -1481,6 +1481,8 @@ mod tests {
                     properties: BTreeMap::default(),
                     physical: Block::STONE.default_state,
                     luminance: None,
+                    face_support: None,
+                    water_fill: None,
                     carrier,
                     carrier_replacement: None,
                     shape: Vec::new(),

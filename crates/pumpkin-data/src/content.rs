@@ -64,6 +64,10 @@ pub struct StateDefinition {
     pub physical: &'static BlockState,
     /// Native emission override, independent of the physical and wire templates.
     pub luminance: Option<u8>,
+    /// Optional exact native face/center support flags; independent of template geometry.
+    pub face_support: Option<u8>,
+    /// Optional policy for water insertion into this exact dry state.
+    pub water_fill: Option<bool>,
     pub random_ticks: bool,
     pub carrier: BlockStateId,
     pub carrier_replacement: Option<BlockStateId>,
@@ -114,6 +118,7 @@ impl BlockPhysics {
 pub struct StateEntry {
     pub state: &'static BlockState,
     pub comparator_output: Option<u8>,
+    pub water_fill: Option<bool>,
     pub block: &'static Block,
     pub carrier: BlockStateId,
     pub block_display_carrier: Option<BlockStateId>,
@@ -324,6 +329,9 @@ impl Registry {
                     }
                     physical.luminance = luminance;
                 }
+                if let Some(mask) = state.face_support {
+                    physical.side_flags = mask;
+                }
                 if let Some(fire) = def.fire {
                     physical.set_burnable(fire.ignited_by_lava);
                 }
@@ -420,6 +428,7 @@ impl Registry {
                     StateEntry {
                         state,
                         comparator_output,
+                        water_fill: definition.water_fill,
                         block,
                         carrier: definition.carrier,
                         block_display_carrier: None,

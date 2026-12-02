@@ -328,6 +328,26 @@ impl Block {
         source_block: &Self,
         source_state_id: BlockStateId,
     ) -> BlockStateId {
+        // Native families can have custom enum values which cannot be represented
+        // by the generated vanilla Property type. Preserve their exact raw maps.
+        #[cfg(feature = "item")]
+        if self.id.as_u16() >= BlockId::COUNT
+            && source_block.id.as_u16() >= BlockId::COUNT
+            && let Some(source) = crate::content::state(source_state_id.as_u32())
+            && source.block.id == source_block.id
+            && let Some(default) = crate::content::state(self.default_state.id.as_u32())
+            && let Some(exact) = crate::content::state_from_properties(
+                self,
+                default.properties.iter().map(|(key, value)| {
+                    (
+                        key.as_str(),
+                        source.properties.get(key).unwrap_or(value).as_str(),
+                    )
+                }),
+            )
+        {
+            return exact;
+        }
         source_block
             .property_values(source_state_id)
             .fold(self.default_state.id, |id, value| {
