@@ -493,7 +493,10 @@ impl Registry {
         for def in item_definitions {
             if let Some(remainder) = &def.crafting_remainder {
                 let item = registry.item_names[def.name.as_str()];
-                let remainder = registry.item_names.get(remainder.as_str()).copied()
+                let remainder = registry
+                    .item_names
+                    .get(remainder.as_str())
+                    .copied()
                     .or_else(|| Item::from_registry_key(remainder))
                     .filter(|item| **item != Item::AIR)
                     .ok_or_else(|| invalid("unknown crafting remainder item"))?;
