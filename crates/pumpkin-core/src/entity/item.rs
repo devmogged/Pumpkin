@@ -40,6 +40,25 @@ use crate::world::entity_islands::{self, AuditedReach};
 pub type ItemDestroyedHook = fn(&Arc<World>, &ItemStack, Option<DamageType>);
 static ITEM_DESTROYED_HOOK: OnceLock<ItemDestroyedHook> = OnceLock::new();
 
+/// Runs after pickup eligibility and plugin cancellation, before native insertion.
+/// A handled contact suppresses native insertion even when only part was moved.
+pub type ItemPickupHook = fn(&ItemEntity, &Arc<Player>) -> bool;
+static ITEM_PICKUP_HOOK: OnceLock<ItemPickupHook> = OnceLock::new();
+
+pub fn install_item_pickup_hook(hook: ItemPickupHook) -> bool {
+    ITEM_PICKUP_HOOK.set(hook).is_ok()
+}
+
+fn pickup_candidate(
+    stack: &ItemStack,
+    removed: bool,
+    has_hook: bool,
+    creative: bool,
+    can_hold: impl FnOnce() -> bool,
+) -> bool {
+    !stack.is_empty() && !removed && (has_hook || creative || can_hold())
+}
+
 #[derive(Clone, Copy)]
 pub enum ItemLossCause {
     Damage(DamageType),
@@ -494,6 +513,40 @@ impl ItemEntity {
             .send_to_tracking_players_bedrock(&self.entity, &packet);
     }
 
+    /// Publish pickup feedback after a fenced durable source debit. The item
+    /// stack has already been replaced; this does not insert anything.
+    pub fn finish_transfer_pickup(&self, player: &Player, before: &ItemStack, remaining: u8) {
+        let removed = before.item_count.saturating_sub(remaining);
+        if removed == 0 {
+            return;
+        }
+        if let Some(thrower) = self
+            .thrower
+            .load()
+            .and_then(|uuid| self.entity.world.load().get_entity_by_uuid(uuid))
+        {
+            player.trigger_advancement(AdvancementTrigger::ThrownItemPickedUpByPlayer {
+                thrower_type: format!(
+                    "minecraft:{}",
+                    thrower.get_entity().entity_type.resource_name
+                ),
+            });
+        }
+        player.increment_stat(
+            StatisticCategory::PickedUp,
+            before.item.id as i32,
+            i32::from(removed),
+        );
+        player
+            .living_entity
+            .send_pickup_animation(&self.entity, removed.into());
+        if remaining == 0 {
+            self.entity.remove();
+        } else {
+            self.on_count_changed();
+        }
+    }
+
     fn decrement_pickup_delay(&self) {
         // Vanilla: decrement when `pickupDelay > 0 && pickupDelay != INFINITE_PICKUP_DELAY`.
         // Atomic, a merge raising the delay concurrently must not be overwritten.
@@ -873,7 +926,6 @@ impl EntityBase for ItemEntity {
     }
 
     fn on_player_collision(&self, player: &Arc<Player>) {
-        let _mutation = self.entity.checkpoint_mutation();
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
             return;
@@ -885,8 +937,13 @@ impl EntityBase for ItemEntity {
                 .item_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if stack.is_empty() || !(player.is_creative() || player.inventory.can_hold_any(&stack))
-            {
+            if !pickup_candidate(
+                &stack,
+                self.entity.is_removed(),
+                ITEM_PICKUP_HOOK.get().is_some(),
+                player.is_creative(),
+                || player.inventory.can_hold_any(&stack),
+            ) {
                 return;
             }
             (stack.item.registry_key.to_string(), stack.item_count)
@@ -901,6 +958,18 @@ impl EntityBase for ItemEntity {
             return;
         }
 
+        // No entity or inventory locks are held across the callback: a
+        // durable transfer needs to acquire its own exclusive fences.
+        if ITEM_PICKUP_HOOK
+            .get()
+            .is_some_and(|hook| hook(self, player))
+        {
+            return;
+        }
+        let _mutation = self.entity.checkpoint_mutation();
+        if self.pickup_delay.load(Ordering::Relaxed) != 0 {
+            return;
+        }
         // Inserted in place under the lock; an empty stack was already destroyed or merged away.
         let (item_id, count_before, inserted, count_after, is_empty) = {
             let mut stack = self
@@ -908,7 +977,10 @@ impl EntityBase for ItemEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A plugin or another thread may have removed the entity while the event fired.
-            if stack.is_empty() || self.entity.removed.load(Ordering::SeqCst) {
+            if stack.is_empty()
+                || self.entity.removed.load(Ordering::SeqCst)
+                || !(player.is_creative() || player.inventory.can_hold_any(&stack))
+            {
                 return;
             }
             let (item_id, count_before) = (stack.item.id, stack.item_count);
@@ -1113,6 +1185,29 @@ mod tests {
     use pumpkin_data::{Enchantment, damage::DamageType};
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::text::TextComponent;
+
+    #[test]
+    fn pickup_hook_can_offer_items_to_full_inventory_but_not_removed_sources() {
+        let stack = ItemStack::new(1, &Item::STONE);
+        assert!(!super::pickup_candidate(
+            &stack,
+            false,
+            false,
+            false,
+            || false
+        ));
+        assert!(super::pickup_candidate(&stack, false, true, false, || {
+            false
+        }));
+        assert!(!super::pickup_candidate(&stack, true, true, true, || true));
+        assert!(!super::pickup_candidate(
+            &ItemStack::EMPTY,
+            false,
+            true,
+            true,
+            || true
+        ));
+    }
 
     #[test]
     fn different_counts_merge_up_to_max_stack() {
