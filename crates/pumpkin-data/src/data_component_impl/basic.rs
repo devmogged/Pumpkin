@@ -113,6 +113,7 @@ pub struct CustomNameImpl {
 impl CustomNameImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         match data {
+            // Vanilla accepts a string, a component compound, or list of components
             NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => Some(Self {
                 name: TextComponent::from_nbt(data),
             }),

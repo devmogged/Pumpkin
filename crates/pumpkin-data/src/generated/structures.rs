@@ -342,18 +342,11 @@ pub enum BoundingBoxType {
     Piece,
     Full,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SpawnEntry {
-    pub entity_type: &'static str,
-    pub min_count: u32,
-    pub max_count: u32,
-    pub weight: u32,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct SpawnOverride {
-    pub category: &'static str,
+    pub category: &'static crate::entity::MobCategory,
     pub bounding_box: BoundingBoxType,
-    pub spawns: &'static [SpawnEntry],
+    pub spawns: &'static [crate::biome::Spawner],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeightProvider {
@@ -1050,42 +1043,42 @@ impl Structure {
         pool_aliases: &[],
         spawn_overrides: &[
             SpawnOverride {
-                category: "ambient",
+                category: &crate::entity::MobCategory::AMBIENT,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "axolotls",
+                category: &crate::entity::MobCategory::AXOLOTLS,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "creature",
+                category: &crate::entity::MobCategory::CREATURE,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "misc",
+                category: &crate::entity::MobCategory::MISC,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "monster",
+                category: &crate::entity::MobCategory::MONSTER,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "underground_water_creature",
+                category: &crate::entity::MobCategory::UNDERGROUND_WATER_CREATURE,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "water_ambient",
+                category: &crate::entity::MobCategory::WATER_AMBIENT,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "water_creature",
+                category: &crate::entity::MobCategory::WATER_CREATURE,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
@@ -1206,38 +1199,38 @@ impl Structure {
         use_expansion_hack: None,
         pool_aliases: &[],
         spawn_overrides: &[SpawnOverride {
-            category: "monster",
+            category: &crate::entity::MobCategory::MONSTER,
             bounding_box: BoundingBoxType::Piece,
             spawns: &[
-                SpawnEntry {
-                    entity_type: "minecraft:blaze",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 10u32,
+                crate::biome::Spawner {
+                    r#type: "minecraft:blaze",
+                    min_count: 2i32,
+                    max_count: 3i32,
+                    weight: 10i32,
                 },
-                SpawnEntry {
-                    entity_type: "minecraft:zombified_piglin",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 5u32,
+                crate::biome::Spawner {
+                    r#type: "minecraft:zombified_piglin",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 5i32,
                 },
-                SpawnEntry {
-                    entity_type: "minecraft:wither_skeleton",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 8u32,
+                crate::biome::Spawner {
+                    r#type: "minecraft:wither_skeleton",
+                    min_count: 5i32,
+                    max_count: 5i32,
+                    weight: 8i32,
                 },
-                SpawnEntry {
-                    entity_type: "minecraft:skeleton",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 2u32,
+                crate::biome::Spawner {
+                    r#type: "minecraft:skeleton",
+                    min_count: 5i32,
+                    max_count: 5i32,
+                    weight: 2i32,
                 },
-                SpawnEntry {
-                    entity_type: "minecraft:magma_cube",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 3u32,
+                crate::biome::Spawner {
+                    r#type: "minecraft:magma_cube",
+                    min_count: 4i32,
+                    max_count: 4i32,
+                    weight: 3i32,
                 },
             ],
         }],
@@ -1374,22 +1367,22 @@ impl Structure {
         pool_aliases: &[],
         spawn_overrides: &[
             SpawnOverride {
-                category: "axolotls",
+                category: &crate::entity::MobCategory::AXOLOTLS,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "monster",
+                category: &crate::entity::MobCategory::MONSTER,
                 bounding_box: BoundingBoxType::Full,
-                spawns: &[SpawnEntry {
-                    entity_type: "minecraft:guardian",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 1u32,
+                spawns: &[crate::biome::Spawner {
+                    r#type: "minecraft:guardian",
+                    min_count: 2i32,
+                    max_count: 4i32,
+                    weight: 1i32,
                 }],
             },
             SpawnOverride {
-                category: "underground_water_creature",
+                category: &crate::entity::MobCategory::UNDERGROUND_WATER_CREATURE,
                 bounding_box: BoundingBoxType::Full,
                 spawns: &[],
             },
@@ -1491,13 +1484,13 @@ impl Structure {
         use_expansion_hack: Some(true),
         pool_aliases: &[],
         spawn_overrides: &[SpawnOverride {
-            category: "monster",
+            category: &crate::entity::MobCategory::MONSTER,
             bounding_box: BoundingBoxType::Full,
-            spawns: &[SpawnEntry {
-                entity_type: "minecraft:pillager",
-                min_count: 1u32,
-                max_count: 1u32,
-                weight: 1u32,
+            spawns: &[crate::biome::Spawner {
+                r#type: "minecraft:pillager",
+                min_count: 1i32,
+                max_count: 1i32,
+                weight: 1i32,
             }],
         }],
         is_beached: None,
@@ -1743,23 +1736,23 @@ impl Structure {
         pool_aliases: &[],
         spawn_overrides: &[
             SpawnOverride {
-                category: "creature",
+                category: &crate::entity::MobCategory::CREATURE,
                 bounding_box: BoundingBoxType::Piece,
-                spawns: &[SpawnEntry {
-                    entity_type: "minecraft:cat",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 1u32,
+                spawns: &[crate::biome::Spawner {
+                    r#type: "minecraft:cat",
+                    min_count: 1i32,
+                    max_count: 1i32,
+                    weight: 1i32,
                 }],
             },
             SpawnOverride {
-                category: "monster",
+                category: &crate::entity::MobCategory::MONSTER,
                 bounding_box: BoundingBoxType::Piece,
-                spawns: &[SpawnEntry {
-                    entity_type: "minecraft:witch",
-                    min_count: 1u32,
-                    max_count: 1u32,
-                    weight: 1u32,
+                spawns: &[crate::biome::Spawner {
+                    r#type: "minecraft:witch",
+                    min_count: 1i32,
+                    max_count: 1i32,
+                    weight: 1i32,
                 }],
             },
         ],
@@ -1902,42 +1895,42 @@ impl Structure {
         ],
         spawn_overrides: &[
             SpawnOverride {
-                category: "ambient",
+                category: &crate::entity::MobCategory::AMBIENT,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "axolotls",
+                category: &crate::entity::MobCategory::AXOLOTLS,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "creature",
+                category: &crate::entity::MobCategory::CREATURE,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "misc",
+                category: &crate::entity::MobCategory::MISC,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "monster",
+                category: &crate::entity::MobCategory::MONSTER,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "underground_water_creature",
+                category: &crate::entity::MobCategory::UNDERGROUND_WATER_CREATURE,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "water_ambient",
+                category: &crate::entity::MobCategory::WATER_AMBIENT,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
             SpawnOverride {
-                category: "water_creature",
+                category: &crate::entity::MobCategory::WATER_CREATURE,
                 bounding_box: BoundingBoxType::Piece,
                 spawns: &[],
             },
