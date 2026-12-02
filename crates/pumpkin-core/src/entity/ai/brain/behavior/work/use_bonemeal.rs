@@ -147,7 +147,7 @@ impl Behavior for UseBonemeal {
         if let Some(index) = inventory
             .iter()
             .position(|stack| stack.item.id == Item::BONE_MEAL.id)
-            && BoneMealItem::grow_crop(&mut inventory[index], tick.world, &target_pos)
+            && BoneMealItem::grow_crop(&mut inventory[index], tick.world, &target_pos, Some(villager))
         {
             tick.world
                 .sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, target_pos, 15);
