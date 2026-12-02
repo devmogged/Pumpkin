@@ -317,7 +317,8 @@ impl JavaClient {
         // it empty (sign text, banner patterns, skull profile... vanish). Re-send its data after
         // the block-change ACK so the client applies it to the restored block.
         if world.get_block_entity(&position).is_some() {
-            let mut pending = self.pending_block_entity_resync
+            let mut pending = self
+                .pending_block_entity_resync
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !pending.contains(&position) {
