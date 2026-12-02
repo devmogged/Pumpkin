@@ -72,6 +72,12 @@ use std::sync::RwLock;
 
 type ArmorWearHook = fn(&dyn EntityBase, DamageType, f32);
 static ARMOR_WEAR_HOOK: std::sync::OnceLock<ArmorWearHook> = std::sync::OnceLock::new();
+type EquipmentTickHook = fn(&dyn EntityBase);
+static EQUIPMENT_TICK_HOOK: std::sync::OnceLock<EquipmentTickHook> = std::sync::OnceLock::new();
+
+pub fn install_equipment_tick_hook(hook: EquipmentTickHook) -> bool {
+    EQUIPMENT_TICK_HOOK.set(hook).is_ok()
+}
 
 /// Install the native hook for equipment stored outside the carrier's inventory.
 pub fn install_armor_wear_hook(hook: ArmorWearHook) -> bool {
@@ -5010,6 +5016,12 @@ impl EntityBase for LivingEntity {
         // from continuing to be simulated (accumulating fall_distance/velocity).
         // We allow movement during death animation so knockback is applied.
         let is_alive = !self.dead.load(Relaxed) && self.health.load() > 0.0;
+        if is_alive
+            && !is_player
+            && let Some(hook) = EQUIPMENT_TICK_HOOK.get()
+        {
+            hook(caller);
+        }
         let in_death_animation = self.health.load() <= 0.0
             && self.death_time.load(Relaxed) < self.death_animation_ticks.load(Relaxed);
         if is_alive || in_death_animation {
