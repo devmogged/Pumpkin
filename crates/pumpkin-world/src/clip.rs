@@ -437,6 +437,7 @@ fn interaction_boxes(state: &BlockState) -> [Option<BoundingBox>; 2] {
 }
 
 /// Vanilla BlockGetter.clipWithInteractionOverride using an empty selection context.
+#[must_use]
 pub fn clip_outline_with_interaction_override(
     state: &BlockState,
     pos: &BlockPos,
