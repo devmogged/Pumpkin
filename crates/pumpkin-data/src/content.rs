@@ -83,7 +83,9 @@ pub fn pane_state_template(
     shape_empty: bool,
 ) -> bool {
     let template = physical.to_block();
-    (template == &Block::GLASS_PANE || template == &Block::COPPER_BARS)
+    (template == &Block::GLASS_PANE
+        || template == &Block::COPPER_BARS
+        || template == &Block::IRON_BARS)
         && shape_empty
         && properties.len() == 5
         && OakFenceLikeProperties::from_state_id(physical)
