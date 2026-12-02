@@ -22,7 +22,9 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
+mod block_checkpoint;
 pub mod brightness;
+pub use block_checkpoint::{BlockCellChange, BlockCellCheckpoint, BlockCellSnapshot};
 pub mod chunker;
 pub mod container_conversion;
 mod entity_index;
@@ -253,6 +255,10 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     // Serialize durable entity publication with activation and chunk snapshots.
     entity_checkpoint_gate: tokio::sync::Mutex<()>,
+    // Ordinary block mutations take shared ownership. The journal adapter
+    // only tries exclusive ownership, so nested vanilla callbacks never
+    // wait behind a queued writer while holding a shared guard.
+    block_checkpoint_gate: RwLock<()>,
     multipart_entities: DashMap<i32, Weak<dyn EntityBase>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
@@ -497,6 +503,7 @@ impl World {
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_checkpoint_gate: tokio::sync::Mutex::new(()),
+            block_checkpoint_gate: RwLock::new(()),
             multipart_entities: DashMap::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
@@ -988,6 +995,7 @@ impl World {
 
     /// Copies live block entities into the pending NBT alongside the saved block states.
     fn snapshot_block_entities(&self, chunk: &ChunkData) {
+        let _mutation = self.block_mutation();
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         let Some(block_entities) = self
             .block_entities
@@ -5652,6 +5660,104 @@ impl World {
             .map_err(|err| err.to_string())
     }
 
+    /// Read a root record after flushing its active chunk under the lifecycle
+    /// gate. The caller retains both the gate and the entity mutation fence.
+    pub fn checkpointed_entity_record(
+        &self,
+        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+    ) -> Option<NbtCompound> {
+        self.checkpointed_root_record(_gate, pos, id).ok().flatten()
+    }
+
+    /// Distinguish an absent record from an unavailable or ambiguous chunk.
+    pub fn checkpointed_root_record(
+        &self,
+        _gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+    ) -> Result<Option<NbtCompound>, String> {
+        let chunk = self
+            .level
+            .get_entity_chunk_sync(&pos)
+            .ok_or_else(|| "missing checkpoint chunk".to_owned())?;
+        if !chunk.live.load(Ordering::Acquire) {
+            return Err("inactive checkpoint chunk".into());
+        }
+        let data = chunk
+            .data
+            .lock()
+            .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
+        let mut records = data
+            .iter()
+            .filter(|record| record.get_uuid("UUID") == Some(id));
+        let record = records.next();
+        if records.next().is_some()
+            || record.is_some_and(|record| entity_record_chunk(record) != Some(pos))
+        {
+            return Err("ambiguous checkpoint record".into());
+        }
+        Ok(record.cloned())
+    }
+
+    /// Persist an exact replacement of a checkpointed live root record.
+    /// The caller must publish the corresponding live state before releasing
+    /// the fences; after a write failure the committed journal must be replayed
+    /// at startup, never retried as a new gameplay operation.
+    pub async fn replace_checkpointed_entity_record(
+        &self,
+        gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+        before: &NbtCompound,
+        after: &NbtCompound,
+    ) -> Result<(), String> {
+        self.replace_checkpointed_root_record(gate, pos, id, before, Some(after))
+            .await
+    }
+
+    /// Replace or delete a root record while its live mutation fence is held.
+    pub async fn replace_checkpointed_root_record(
+        &self,
+        gate: &tokio::sync::MutexGuard<'_, ()>,
+        pos: Vector2<i32>,
+        id: Uuid,
+        before: &NbtCompound,
+        after: Option<&NbtCompound>,
+    ) -> Result<(), String> {
+        if self.checkpointed_entity_record(gate, pos, id).as_ref() != Some(before)
+            || after.is_some_and(|after| {
+                after.get_uuid("UUID") != Some(id)
+                    || entity_record_chunk(after) != Some(pos)
+                    || before.get_string("id") != after.get_string("id")
+            })
+            || std::iter::once(before).chain(after).any(|record| {
+                record
+                    .get_list("Passengers")
+                    .is_some_and(|list| !list.is_empty())
+            })
+        {
+            return Err("stale or unsupported live entity record".into());
+        }
+        let chunk = self
+            .level
+            .get_entity_chunk_sync(&pos)
+            .ok_or_else(|| "missing checkpoint chunk".to_owned())?;
+        {
+            let mut data = chunk
+                .data
+                .lock()
+                .map_err(|_| "poisoned checkpoint chunk".to_owned())?;
+            replace_root_record(&mut data, id, Some(before), after)?;
+            chunk.mark_dirty(true);
+        }
+        self.level
+            .write_entity_chunk_durable(pos, chunk)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
     /// Apply a startup journal edit to a dormant chunk. Never overwrite a
     /// different image, instantiate an entity, or manufacture a missing
     /// identity when the index is incomplete.
@@ -6529,6 +6635,7 @@ impl World {
         block_state_id: BlockStateId,
         flags: BlockFlags,
     ) -> BlockStateId {
+        let _mutation = self.block_mutation();
         if !self.is_in_build_limit(*position) {
             return Block::AIR.default_state.id;
         }
@@ -6554,6 +6661,7 @@ impl World {
         flags: BlockFlags,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
+        let _mutation = self.block_mutation();
         if !self.is_in_build_limit(*position) {
             return None;
         }
@@ -6785,6 +6893,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
+        let _mutation = self.block_mutation();
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -7831,6 +7940,7 @@ impl World {
         pos: BlockPos,
         tag: &NbtCompound,
     ) -> Option<bool> {
+        let _mutation = self.block_mutation();
         let existing = self.get_block_entity(&pos)?;
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
@@ -8113,6 +8223,7 @@ impl World {
         replacement: &NbtCompound,
         prepare: impl Fn() -> Option<T>,
     ) -> Option<T> {
+        let _mutation = self.block_mutation();
         use crate::block::entities::content::ContentBlockEntity;
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         self.level
@@ -8174,6 +8285,7 @@ impl World {
         destination: BlockStateId,
         replacement: Option<&NbtCompound>,
     ) -> bool {
+        let _mutation = self.block_mutation();
         use crate::block::entities::content::ContentBlockEntity;
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
 
@@ -8281,6 +8393,7 @@ impl World {
         destination: BlockStateId,
         saved: &NbtCompound,
     ) -> bool {
+        let _mutation = self.block_mutation();
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
 
         if expected == destination
@@ -8378,6 +8491,7 @@ impl World {
     }
 
     pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
+        let _mutation = self.block_mutation();
         let chunk_pos = block_pos.chunk_position();
         if let Some(entity) = self
             .block_entities
@@ -8525,6 +8639,7 @@ impl World {
     // after the conditional insertion.
     #[allow(clippy::needless_pass_by_value)]
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        let _mutation = self.block_mutation();
         if let Some(weak) = self.weak_self() {
             block_entity.set_world(weak);
         }
@@ -8579,6 +8694,7 @@ impl World {
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
+        let _mutation = self.block_mutation();
         if self
             .level
             .read_chunk_sync(&block_pos.chunk_position(), |chunk| {
@@ -8597,6 +8713,7 @@ impl World {
     }
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
+        let _mutation = self.block_mutation();
         let chunk_pos = block_pos.chunk_position();
         // The NBT copy also serves lazy loading; leaving it revives removed entities.
         let remove_live = || {
@@ -8722,6 +8839,7 @@ impl World {
     }
 
     pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
+        let _mutation = self.block_mutation();
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
         // An old entity's tick may finish after a replacement. Do not
@@ -9417,6 +9535,7 @@ impl World {
         key: &str,
         value: pumpkin_nbt::tag::NbtTag,
     ) {
+        let _mutation = self.block_mutation();
         let mut entry = self.custom_block_entity_data.entry(*pos).or_default();
         let mut namespace_data = entry
             .child_tags
@@ -9482,6 +9601,7 @@ impl World {
     }
 
     pub fn remove_block_entity_custom_data(&self, pos: &BlockPos, namespace: &str, key: &str) {
+        let _mutation = self.block_mutation();
         if let Some(mut entry) = self.custom_block_entity_data.get_mut(pos) {
             let Some(pumpkin_nbt::tag::NbtTag::Compound(mut namespace_data)) =
                 entry.child_tags.remove(namespace)

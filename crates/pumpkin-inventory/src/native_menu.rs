@@ -2,7 +2,7 @@
 
 use std::{
     any::Any,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
 };
 
 use pumpkin_data::{
@@ -144,9 +144,7 @@ impl PlayerSnapshot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&self.equipment);
-        inventory
-            .selected_slot
-            .store(self.selected, Ordering::Relaxed);
+        inventory.set_selected_slot(self.selected);
     }
 
     pub fn commit(

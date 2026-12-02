@@ -189,6 +189,7 @@ fn replace(
     hook: Hook,
     commit: bool,
 ) -> Outcome {
+    let _mutation = world.block_mutation();
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
