@@ -346,6 +346,27 @@ pub fn install_durable_entity_pending_hook(hook: DurableEntityPending) -> bool {
     DURABLE_ENTITY_PENDING.set(hook).is_ok()
 }
 
+/// Embedders can reserve a custom state for journal-only transitions.
+/// The predicate must be pure: it runs under the chunk section lock.
+type ProtectedCell = fn(BlockStateId) -> bool;
+type ProtectedBreak = fn(&World, BlockPos, BlockStateId) -> bool;
+static PROTECTED_CELL: std::sync::OnceLock<(ProtectedCell, ProtectedBreak)> =
+    std::sync::OnceLock::new();
+
+pub fn install_protected_cell_hook(protected: ProtectedCell, break_cell: ProtectedBreak) -> bool {
+    PROTECTED_CELL.set((protected, break_cell)).is_ok()
+}
+
+pub fn is_protected_cell(state: BlockStateId) -> bool {
+    PROTECTED_CELL
+        .get()
+        .is_some_and(|(protected, _)| protected(state))
+}
+
+fn ordinary_cell_write_allowed(before: BlockStateId, after: BlockStateId) -> bool {
+    before == after || (!is_protected_cell(before) && !is_protected_cell(after))
+}
+
 /// Set the hook the embedder runs for every entity that joins a world. Only the first call
 /// installs it.
 pub fn install_entity_added_hook(hook: EntityAddedHook) -> bool {
@@ -6639,9 +6660,11 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return Block::AIR.default_state.id;
         }
-        let replaced_block_state_id = self
-            .write_block_state_if(position, block_state_id, |_| true)
-            .unwrap_or(Block::AIR.default_state.id);
+        let Some(replaced_block_state_id) =
+            self.write_block_state_if(position, block_state_id, |_| true)
+        else {
+            return Block::AIR.default_state.id;
+        };
         self.on_block_state_set(
             position,
             replaced_block_state_id,
@@ -6691,7 +6714,9 @@ impl World {
                     relative.y,
                     relative.z as usize,
                     block_state_id,
-                    &condition,
+                    |current| {
+                        ordinary_cell_write_allowed(current, block_state_id) && condition(current)
+                    },
                 )?;
                 // Mark chunk dirty if it isn't already
                 if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
@@ -6935,6 +6960,25 @@ impl World {
             return None;
         }
 
+        if is_protected_cell(broken_block_state.id) {
+            // A guarded transition takes the exclusive checkpoint, never
+            // enter the mod while holding the ordinary mutation read gate.
+            drop(_mutation);
+            let (_, fluid) = self.get_fluid_and_fluid_state(position);
+            let handled = PROTECTED_CELL
+                .get()
+                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
+            if handled {
+                self.broadcast_destroy_block_particles(
+                    position,
+                    broken_block_state.id,
+                    fluid.block_state_id,
+                    cause,
+                );
+            }
+            return handled.then_some(broken_block_state.id);
+        }
+
         if event.drop {
             flags.remove(BlockFlags::SKIP_DROPS);
         } else {
@@ -7088,6 +7132,12 @@ impl World {
         let (broken_block, broken_block_state) = self.get_block_and_state(position);
         if broken_block_state.is_air() {
             return false;
+        }
+
+        if is_protected_cell(broken_block_state.id) {
+            return PROTECTED_CELL
+                .get()
+                .is_some_and(|(_, callback)| callback(self, *position, broken_block_state.id));
         }
 
         let can_harvest = !broken_block_state.tool_required()
@@ -8289,7 +8339,11 @@ impl World {
         use crate::block::entities::content::ContentBlockEntity;
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
 
-        if incarnation == 0 || expected_state == destination || !self.is_in_build_limit(*pos) {
+        if incarnation == 0
+            || expected_state == destination
+            || !self.is_in_build_limit(*pos)
+            || !ordinary_cell_write_allowed(expected_state, destination)
+        {
             return false;
         }
         // Construct and validate before holding a world or section lock. This
@@ -8397,6 +8451,7 @@ impl World {
         use crate::block::entities::{block_entity_from_nbt, create_block_entity_for_state};
 
         if expected == destination
+            || !ordinary_cell_write_allowed(expected, destination)
             || expected.to_state().has_block_entity()
             || !self.is_in_build_limit(*pos)
             || pumpkin_data::content::state(destination.as_u32()).is_none()
@@ -8714,6 +8769,12 @@ impl World {
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
         let _mutation = self.block_mutation();
+        if self
+            .get_block_state_id_if_loaded(block_pos)
+            .is_some_and(is_protected_cell)
+        {
+            return;
+        }
         let chunk_pos = block_pos.chunk_position();
         // The NBT copy also serves lazy loading; leaving it revives removed entities.
         let remove_live = || {
