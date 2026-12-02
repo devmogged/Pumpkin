@@ -39,6 +39,28 @@ pub struct ServerPlayerData {
 }
 
 impl ServerPlayerData {
+    /// Enumerate the persisted UUIDs; a failed directory read is not evidence
+    /// of absence. Live inventories must supersede these saved snapshots.
+    pub fn persisted_player_ids(&self) -> Result<Vec<uuid::Uuid>, PlayerDataError> {
+        if !self.storage.is_save_enabled() {
+            return Err(PlayerDataError::Nbt("player saving disabled".into()));
+        }
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(self.storage.get_data_path())? {
+            let path = entry?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("dat") {
+                continue;
+            }
+            let id = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .and_then(|name| uuid::Uuid::parse_str(name).ok())
+                .ok_or_else(|| PlayerDataError::Nbt("invalid player data identity".into()))?;
+            ids.push(id);
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
     pub fn save_root(&self) -> Option<&std::path::Path> {
         self.storage.get_data_path().parent()?.parent()
     }
