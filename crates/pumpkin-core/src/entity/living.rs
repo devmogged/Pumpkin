@@ -856,8 +856,8 @@ impl LivingEntity {
     }
 
     /// Re-applies modifiers from every currently equipped stack without notifying clients.
-    pub fn apply_current_equipment_attribute_modifiers(&self) {
-        let equipment = self.snapshot_equipped_stacks();
+    pub fn apply_current_equipment_attribute_modifiers(&self, main_hand: Option<ItemStack>) {
+        let equipment = self.snapshot_equipped_stacks(main_hand);
         let mut touched = Vec::new();
         for (slot, stack) in &equipment {
             self.apply_equipment_slot_attribute_modifiers(slot, stack, &mut touched);
@@ -865,20 +865,31 @@ impl LivingEntity {
     }
 
     /// Re-applies modifiers from every currently equipped stack and sends updates.
-    pub fn send_current_equipment_attribute_modifiers(&self) {
-        self.apply_and_send_equipment_attribute_modifiers(&self.snapshot_equipped_stacks());
+    pub fn send_current_equipment_attribute_modifiers(&self, main_hand: Option<ItemStack>) {
+        self.apply_and_send_equipment_attribute_modifiers(
+            &self.snapshot_equipped_stacks(main_hand),
+        );
     }
 
-    fn snapshot_equipped_stacks(&self) -> Vec<(EquipmentSlot, ItemStack)> {
+    fn snapshot_equipped_stacks(
+        &self,
+        main_hand: Option<ItemStack>,
+    ) -> Vec<(EquipmentSlot, ItemStack)> {
         let guard = self
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
+        let mut equipment: Vec<_> = guard
             .equipment
             .iter()
             .map(|(slot, stack)| (slot.clone(), stack.clone()))
-            .collect()
+            .collect();
+        // A player's main hand lives in the selected hotbar slot, not EntityEquipment.
+        if let Some(stack) = main_hand {
+            equipment.retain(|(slot, _)| *slot != EquipmentSlot::MAIN_HAND);
+            equipment.push((EquipmentSlot::MAIN_HAND, stack));
+        }
+        equipment
     }
 
     fn apply_equipment_slot_attribute_modifiers(

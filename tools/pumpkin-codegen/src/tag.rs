@@ -143,8 +143,9 @@ fn load_datapack_registry_ids(dir: &std::path::Path) -> BTreeMap<String, u16> {
     id_map
 }
 
-/// Tag members resolved to entry names, and each tag's direct `#` references, by category.
+/// Resolved members, direct `#` references, and raw tag definitions, by category.
 type DatapackTags = (
+    BTreeMap<String, BTreeMap<String, Vec<String>>>,
     BTreeMap<String, BTreeMap<String, Vec<String>>>,
     BTreeMap<String, BTreeMap<String, Vec<String>>>,
 );
@@ -312,7 +313,7 @@ fn load_datapack_tags(data_dir: &std::path::Path) -> DatapackTags {
         resolved_categories.insert(cat.clone(), cat_resolved);
     }
 
-    (resolved_categories, references)
+    (resolved_categories, references, raw_categories)
 }
 
 /// Generates the `TokenStream` for the `Tag` type, `RegistryKey` enum, tag
@@ -401,7 +402,7 @@ pub(crate) fn build() -> TokenStream {
         let datapack_data_dir = std::path::Path::new("../../assets/datapack/data");
         let datapack_base = datapack_data_dir.join("minecraft");
 
-        let (tags, references) = load_datapack_tags(&datapack_data_dir);
+        let (tags, references, raw_tags) = load_datapack_tags(&datapack_data_dir);
         let is_latest = ver_folder == "26_3";
 
         let mut ver_cat_match_arms = Vec::new();
@@ -462,6 +463,18 @@ pub(crate) fn build() -> TokenStream {
             }
 
             if is_latest {
+                if key == "item" {
+                    let direct_entries = raw_tags
+                        .get(&key)
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, values)| quote! { #name => &[#(#values),*] });
+                    latest_tag_modules.push(quote! {
+                        static ITEM_TAG_DEFINITIONS: phf::Map<&'static str, &'static [&'static str]> = phf::phf_map! {
+                            #(#direct_entries),*
+                        };
+                    });
+                }
                 let refs_name =
                     format_ident!("{}_TAG_REFERENCES", key.to_pascal_case().to_uppercase());
                 let ref_entries = references
@@ -557,6 +570,12 @@ pub(crate) fn build() -> TokenStream {
         #[must_use]
         pub fn get_tag_ids(tag_category: RegistryKey, tag: &str) -> Option<&'static [u16]> {
             get_latest_map(tag_category).get(tag).map(|t| t.1)
+        }
+
+        /// Direct vanilla item tag entries, including unexpanded nested references.
+        #[must_use]
+        pub fn get_item_tag_definition(tag: &str) -> &'static [&'static str] {
+            ITEM_TAG_DEFINITIONS.get(tag).copied().unwrap_or_default()
         }
 
         /// The tags a generated tag names directly with `#`. Its members already include theirs;

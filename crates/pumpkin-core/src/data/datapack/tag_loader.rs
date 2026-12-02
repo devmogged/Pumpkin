@@ -1,11 +1,37 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::RwLock;
 
 use pumpkin_data::Block;
 use pumpkin_data::item::Item;
-use pumpkin_data::tag::{RegistryKey, get_latest_map, get_tag_ids, get_tag_references};
+use pumpkin_data::tag::{
+    RegistryKey, get_item_tag_definition, get_latest_map, get_tag_ids, get_tag_references,
+};
 use serde::Deserialize;
+
+// Published together on every datapack load. Unlike the gameplay overlay,
+// these memberships also record removals and empty replacement tags.
+static ADVANCEMENT_ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
+
+pub(crate) fn advancement_item_tag_contains(name: &str, id: u16) -> bool {
+    let full_name;
+    let name = if name.contains(':') {
+        name
+    } else {
+        full_name = format!("minecraft:{name}");
+        &full_name
+    };
+    let tags = ADVANCEMENT_ITEM_TAGS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match tags.as_ref() {
+        Some(tags) => tags
+            .get(name)
+            .is_some_and(|ids| ids.binary_search(&id).is_ok()),
+        None => get_tag_ids(RegistryKey::Item, name).is_some_and(|ids| ids.contains(&id)),
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DynamicTagEntry {
@@ -98,13 +124,24 @@ pub fn publish_overlay<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
         }),
     ];
     let mut memberships: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();
+    let mut item_tags = None;
     for (category, key, lookup) in registries {
         let Some(category_tags) = tags.get(category) else {
             continue;
         };
+        if key == RegistryKey::Item {
+            item_tags = Some(HashMap::new());
+        }
         for name in tag_names(category_tags, key) {
             let mut ids = Vec::new();
             resolve_tag(category_tags, key, lookup, name, 0, &mut ids);
+            if key == RegistryKey::Item
+                && let Some(item_tags) = &mut item_tags
+            {
+                ids.sort_unstable();
+                ids.dedup();
+                item_tags.insert(name.to_owned(), ids.clone());
+            }
             let generated = get_tag_ids(key, name).unwrap_or_default();
             for id in ids {
                 if generated.contains(&id) {
@@ -118,6 +155,9 @@ pub fn publish_overlay<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
         }
     }
     pumpkin_data::tag_overlay::set(memberships);
+    *ADVANCEMENT_ITEM_TAGS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = item_tags;
 }
 
 type IdLookup = fn(&str) -> Option<u16>;
@@ -151,6 +191,19 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
         return;
     }
     let entry = tags.get(name);
+    if key == RegistryKey::Item {
+        if !entry.is_some_and(|entry| entry.replace) {
+            for value in get_item_tag_definition(name) {
+                resolve_item_tag_value(tags, lookup, value, depth, out);
+            }
+        }
+        if let Some(entry) = entry {
+            for value in &entry.values {
+                resolve_item_tag_value(tags, lookup, value, depth, out);
+            }
+        }
+        return;
+    }
     if !entry.is_some_and(|entry| entry.replace)
         && let Some(ids) = get_tag_ids(key, name)
     {
@@ -170,6 +223,31 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
         } else if let Some(id) = lookup(value) {
             out.push(id);
         }
+    }
+}
+
+fn resolve_item_tag_value<S: std::hash::BuildHasher>(
+    tags: &HashMap<String, DynamicTagEntry, S>,
+    lookup: impl Fn(&str) -> Option<u16> + Copy,
+    value: &str,
+    depth: u8,
+    out: &mut Vec<u16>,
+) {
+    if let Some(nested) = value.strip_prefix('#') {
+        if nested.contains(':') {
+            resolve_tag(tags, RegistryKey::Item, lookup, nested, depth + 1, out);
+        } else {
+            resolve_tag(
+                tags,
+                RegistryKey::Item,
+                lookup,
+                &format!("minecraft:{nested}"),
+                depth + 1,
+                out,
+            );
+        }
+    } else if let Some(id) = lookup(value) {
+        out.push(id);
     }
 }
 
@@ -242,6 +320,55 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_item_tags_follow_nested_replacements() {
+        let mut tags = HashMap::from([
+            (
+                "minecraft:oak_logs".to_owned(),
+                DynamicTagEntry {
+                    id: "minecraft:oak_logs".to_owned(),
+                    values: vec!["minecraft:diamond".to_owned()],
+                    replace: true,
+                },
+            ),
+            (
+                "custom:acquisition".to_owned(),
+                DynamicTagEntry {
+                    id: "custom:acquisition".to_owned(),
+                    values: vec!["#logs".to_owned()],
+                    replace: false,
+                },
+            ),
+        ]);
+        let lookup = |name: &str| Item::from_registry_key(name).map(|item| item.id);
+        let mut ids = Vec::new();
+        resolve_tag(
+            &tags,
+            RegistryKey::Item,
+            lookup,
+            "custom:acquisition",
+            0,
+            &mut ids,
+        );
+        assert!(ids.contains(&Item::DIAMOND.id));
+        assert!(ids.contains(&Item::BIRCH_LOG.id));
+        assert!(!ids.contains(&Item::OAK_LOG.id));
+
+        // Reload without the replacement restores vanilla membership.
+        tags.remove("minecraft:oak_logs");
+        ids.clear();
+        resolve_tag(
+            &tags,
+            RegistryKey::Item,
+            lookup,
+            "custom:acquisition",
+            0,
+            &mut ids,
+        );
+        assert!(!ids.contains(&Item::DIAMOND.id));
+        assert!(ids.contains(&Item::OAK_LOG.id));
+    }
 
     #[test]
     fn parse_and_load_tags() {
