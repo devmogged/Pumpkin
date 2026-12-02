@@ -125,6 +125,7 @@ pub fn publish_overlay<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
     ];
     let mut memberships: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();
     let mut item_tags = None;
+    let mut block_tags = HashMap::new();
     for (category, key, lookup) in registries {
         let Some(category_tags) = tags.get(category) else {
             continue;
@@ -141,6 +142,10 @@ pub fn publish_overlay<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
                 ids.sort_unstable();
                 ids.dedup();
                 item_tags.insert(name.to_owned(), ids.clone());
+            } else if key == RegistryKey::Block {
+                ids.sort_unstable();
+                ids.dedup();
+                block_tags.insert(name.to_owned(), ids.clone());
             }
             let generated = get_tag_ids(key, name).unwrap_or_default();
             for id in ids {
@@ -154,7 +159,7 @@ pub fn publish_overlay<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
             }
         }
     }
-    pumpkin_data::tag_overlay::set(memberships);
+    pumpkin_data::tag_overlay::set(memberships, block_tags);
     *ADVANCEMENT_ITEM_TAGS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = item_tags;
@@ -409,6 +414,7 @@ mod tests {
             r#"{"values": ["minecraft:dirt"]}"#,
         )
         .expect("write");
+        fs::write(block_tags.join("empty.json"), r#"{"values": []}"#).expect("write");
 
         let mut map: HashMap<String, HashMap<String, DynamicTagEntry>> = HashMap::new();
         load_tags_from_dir("custom", &tags_dir, &mut map);
@@ -421,5 +427,17 @@ mod tests {
         assert_eq!(Block::DIRT.is_tagged_with("custom:things"), Some(true));
         assert_eq!(Block::STONE.is_tagged_with("custom:things"), None);
         assert_eq!(Block::DIRT.is_tagged_with("minecraft:planks"), Some(false));
+        let ids = pumpkin_data::tag_overlay::block_tag_ids("custom:things").expect("known tag");
+        assert!(ids.contains(&Block::OAK_PLANKS.id.as_u16()));
+        assert!(ids.contains(&Block::DIRT.id.as_u16()));
+        assert!(!ids.contains(&Block::STONE.id.as_u16()));
+        assert_eq!(
+            pumpkin_data::tag_overlay::block_tag_ids("custom:empty"),
+            Some(vec![])
+        );
+        assert_eq!(
+            pumpkin_data::tag_overlay::block_tag_ids("custom:unknown"),
+            None
+        );
     }
 }

@@ -8,13 +8,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::tag::RegistryKey;
 
 type Memberships = HashMap<(RegistryKey, u16), Box<[Box<str>]>>;
+type BlockTags = HashMap<String, Vec<u16>>;
+
+struct Overlay {
+    memberships: Memberships,
+    block_tags: BlockTags,
+}
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-static EXTRA: RwLock<Option<Memberships>> = RwLock::new(None);
+static EXTRA: RwLock<Option<Overlay>> = RwLock::new(None);
 
 /// Replaces the added memberships: for each registry entry, the full names (`namespace:path`) of
 /// the tags it joins beyond the generated ones.
-pub fn set(memberships: HashMap<(RegistryKey, u16), Vec<String>>) {
+pub fn set(memberships: HashMap<(RegistryKey, u16), Vec<String>>, block_tags: BlockTags) {
     let memberships: Memberships = memberships
         .into_iter()
         .map(|(entry, tags)| {
@@ -27,7 +33,10 @@ pub fn set(memberships: HashMap<(RegistryKey, u16), Vec<String>>) {
     let active = !memberships.is_empty();
     *EXTRA
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(memberships);
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Overlay {
+        memberships,
+        block_tags,
+    });
     ACTIVE.store(active, Ordering::Release);
 }
 
@@ -41,6 +50,17 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .and_then(|memberships| memberships.get(&(key, id)))
+        .and_then(|overlay| overlay.memberships.get(&(key, id)))
         .is_some_and(|tags| tags.iter().any(|t| **t == *tag))
+}
+
+/// Resolved runtime block tag, including known empty tags. Absent tags may be
+/// looked up in generated data when no datapack snapshot has been published.
+#[must_use]
+pub fn block_tag_ids(tag: &str) -> Option<Vec<u16>> {
+    EXTRA
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|overlay| overlay.block_tags.get(tag).cloned())
 }

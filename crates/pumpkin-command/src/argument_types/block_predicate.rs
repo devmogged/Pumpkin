@@ -38,7 +38,6 @@ pub enum BlockPredicate {
         nbt: Option<NbtCompound>,
     },
     Tag {
-        tag_name: String,
         block_ids: Vec<u16>,
         properties: HashMap<String, String>,
         nbt: Option<NbtCompound>,
@@ -94,27 +93,30 @@ impl BlockPredicate {
                 nbt
             }
             Self::Tag {
-                tag_name,
                 block_ids,
                 properties,
                 nbt,
             } => {
                 let id = block.id.as_u16();
-                if !block_ids.contains(&id)
-                    && !pumpkin_data::tag_overlay::contains(RegistryKey::Block, id, tag_name)
-                {
+                if !block_ids.contains(&id) {
                     return false;
                 }
                 if !properties.is_empty() {
-                    let Some(state_properties) = block.properties(state_id) else {
-                        return false;
+                    let all_match = if let Some(state) = content::state(state_id.as_u32()) {
+                        properties
+                            .iter()
+                            .all(|(key, value)| state.properties.get(key) == Some(value))
+                    } else {
+                        let Some(state_properties) = block.properties(state_id) else {
+                            return false;
+                        };
+                        let state_properties = state_properties.to_props();
+                        properties.iter().all(|(key, value)| {
+                            block
+                                .parse_property(key, value)
+                                .is_ok_and(|prop| state_properties.contains(&prop))
+                        })
                     };
-                    let state_properties = state_properties.to_props();
-                    let all_match = properties.iter().all(|(key, value)| {
-                        block
-                            .parse_property(key, value)
-                            .is_ok_and(|prop| state_properties.contains(&prop))
-                    });
                     if !all_match {
                         return false;
                     }
@@ -218,8 +220,11 @@ fn parse_tag_predicate_inner(
     let normalized = id.to_string();
     let stripped = normalized.strip_prefix("minecraft:").unwrap_or(&normalized);
 
-    let tag_ids = get_tag_ids(RegistryKey::Block, &normalized)
-        .or_else(|| get_tag_ids(RegistryKey::Block, stripped));
+    let tag_ids = pumpkin_data::tag_overlay::block_tag_ids(&normalized).or_else(|| {
+        get_tag_ids(RegistryKey::Block, &normalized)
+            .or_else(|| get_tag_ids(RegistryKey::Block, stripped))
+            .map(<[u16]>::to_vec)
+    });
     let Some(ids) = tag_ids else {
         reader.set_cursor(tag_start);
         return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
@@ -233,8 +238,7 @@ fn parse_tag_predicate_inner(
     let nbt = parse_nbt_compound(reader)?;
 
     Ok(BlockPredicate::Tag {
-        tag_name: normalized,
-        block_ids: ids.to_vec(),
+        block_ids: ids,
         properties,
         nbt,
     })
@@ -379,5 +383,43 @@ mod test {
             .unwrap_err();
         assert!(err.is(&ERROR_UNKNOWN_TAG));
         assert_eq!(unknown.cursor(), 0);
+    }
+
+    #[test]
+    fn runtime_tag_predicates_resolve_known_empty_and_expanded_tags() {
+        use pumpkin_data::tag::{RegistryKey, get_tag_ids};
+        use std::collections::HashMap;
+
+        let mut planks = get_tag_ids(RegistryKey::Block, "minecraft:planks")
+            .unwrap()
+            .to_vec();
+        planks.push(Block::DIRT.id.as_u16());
+        pumpkin_data::tag_overlay::set(
+            HashMap::new(),
+            HashMap::from([
+                ("test:runtime".to_owned(), vec![Block::STONE.id.as_u16()]),
+                ("test:empty".to_owned(), vec![]),
+                ("minecraft:planks".to_owned(), planks),
+            ]),
+        );
+        let parse = |input| {
+            ArgumentType::<DummySource>::parse(
+                &BlockPredicateArgumentType,
+                &mut StringReader::new(input),
+            )
+        };
+        let dynamic = parse("#test:runtime").unwrap();
+        assert!(dynamic.test(Block::STONE.default_state.id, || None));
+        assert!(!dynamic.test(Block::DIRT.default_state.id, || None));
+        assert!(
+            !parse("#test:empty")
+                .unwrap()
+                .test(Block::STONE.default_state.id, || None)
+        );
+        assert!(parse("#test:unknown").unwrap_err().is(&ERROR_UNKNOWN_TAG));
+        let expanded = parse("#minecraft:planks").unwrap();
+        assert!(expanded.test(Block::OAK_PLANKS.default_state.id, || None));
+        assert!(expanded.test(Block::DIRT.default_state.id, || None));
+        pumpkin_data::tag_overlay::set(HashMap::new(), HashMap::new());
     }
 }
