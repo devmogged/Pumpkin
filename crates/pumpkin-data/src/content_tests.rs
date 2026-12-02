@@ -82,6 +82,55 @@ fn custom_luminance_is_per_state_and_survives_registry_reopen()
 }
 
 #[test]
+fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::BlockDirection;
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("registry.dat");
+    let mut block = definition("test:directional");
+    block.states[0]
+        .properties
+        .insert("variant".into(), "a".into());
+    block.states[0].face_support = Some(1 << 3);
+    block.states[0].water_fill = Some(false);
+    block.states.push(StateDefinition {
+        properties: [("variant".into(), "b".into())].into(),
+        physical: Block::STONE.default_state,
+        luminance: None,
+        face_support: Some(1 << 4),
+        water_fill: Some(true),
+        random_ticks: false,
+        carrier: Block::NOTE_BLOCK.default_state.id,
+        carrier_replacement: None,
+        shape: Vec::new(),
+    });
+    let registry = Registry::open(&file, &[block], &[])?;
+    let block = registry.block("test:directional").ok_or("missing block")?;
+    for (index, solid_face, allowed) in [
+        (0, BlockDirection::South, false),
+        (1, BlockDirection::West, true),
+    ] {
+        let state = &block.states[index];
+        for face in BlockDirection::all() {
+            assert_eq!(state.is_side_solid(face), face == solid_face);
+        }
+        assert_eq!(
+            registry
+                .state(state.id.as_u32())
+                .and_then(|entry| entry.water_fill),
+            Some(allowed)
+        );
+    }
+    assert!(
+        Block::STONE
+            .default_state
+            .is_side_solid(BlockDirection::North)
+    );
+    Ok(())
+}
+
+#[test]
 fn custom_fire_properties_keep_wide_rates_and_independent_lava_ignition()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
