@@ -208,7 +208,9 @@ impl BedrockClient {
                     );
 
                     if result.consumes_action() {
-                        if !held_item.are_equal(&before_use) {
+                        if !matches!(result, BlockActionResult::ConsumeWithHandCommit)
+                            && !held_item.are_equal(&before_use)
+                        {
                             if before_use.is_damageable() && held_item.is_empty() {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,

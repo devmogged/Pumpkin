@@ -147,7 +147,9 @@ impl JavaClient {
             );
             if result.consumes_action() {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
-                sync_used_hand_item(player, hand, slot_index, &before, item);
+                if !matches!(result, BlockActionResult::ConsumeWithHandCommit) {
+                    sync_used_hand_item(player, hand, slot_index, &before, item);
+                }
 
                 if matches!(result, BlockActionResult::SuccessServer) {
                     player.swing_hand(hand, true);

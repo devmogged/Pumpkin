@@ -40,6 +40,7 @@ pub enum OwnedCraftingRecipe {
     },
     Shaped {
         recipe_id: Option<String>,
+        exclusions: Vec<String>,
         category: RecipeCategoryTypes,
         group: Option<String>,
         show_notification: bool,
@@ -49,11 +50,22 @@ pub enum OwnedCraftingRecipe {
     },
     Shapeless {
         recipe_id: Option<String>,
+        exclusions: Vec<String>,
         category: RecipeCategoryTypes,
         group: Option<String>,
         ingredients: Vec<OwnedRecipeIngredient>,
         result: OwnedRecipeResult,
     },
+}
+
+impl OwnedCraftingRecipe {
+    #[must_use]
+    pub fn exclusions(&self) -> &[String] {
+        match self {
+            Self::Shaped { exclusions, .. } | Self::Shapeless { exclusions, .. } => exclusions,
+            Self::Dye { .. } => &[],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

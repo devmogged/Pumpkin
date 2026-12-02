@@ -231,6 +231,7 @@ impl SimulatedPlayer {
             cursor_pos: &cursor_pos,
         };
         let mut held = self.player.inventory.get_stack_in_hand(hand);
+        let before = held.clone();
         let slot = match hand {
             Hand::Right => EquipmentSlot::MAIN_HAND,
             Hand::Left => EquipmentSlot::OFF_HAND,
@@ -252,6 +253,7 @@ impl SimulatedPlayer {
         } else {
             result
         };
+        let hand_committed = matches!(result, BlockActionResult::ConsumeWithHandCommit);
         let handled = if result.consumes_action() {
             true
         } else if held.is_empty() {
@@ -298,7 +300,11 @@ impl SimulatedPlayer {
                 item_result.consumes_action()
             }
         };
-        self.player.inventory.set_stack_in_hand(hand, held);
+        // Like the Java packet handler, never write back an unchanged copy.
+        // A content callback may already have committed the live inventory.
+        if !hand_committed && !held.are_equal(&before) {
+            self.player.inventory.set_stack_in_hand(hand, held);
+        }
         if handled {
             Ok(())
         } else {
