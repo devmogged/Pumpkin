@@ -41,6 +41,24 @@ use crate::entity::EntityBase;
 use crate::entity::mob::{Mob, MobEntity};
 use crate::entity::player::Player;
 
+type SpawnEquipmentHook = fn(&crate::world::World, &dyn EntityBase, u8, u64);
+static SPAWN_EQUIPMENT: std::sync::OnceLock<SpawnEquipmentHook> = std::sync::OnceLock::new();
+
+pub fn install_spawn_equipment_hook(hook: SpawnEquipmentHook) -> bool {
+    SPAWN_EQUIPMENT.set(hook).is_ok()
+}
+
+pub(crate) fn apply_spawn_equipment_hook(mob: &dyn EntityBase, world: &crate::world::World) {
+    if let Some(hook) = SPAWN_EQUIPMENT.get() {
+        hook(
+            world,
+            mob,
+            world.level_info.load().difficulty as u8,
+            rand::random(),
+        );
+    }
+}
+
 // ══════════════════════════════════════════════════════════════════
 // Global constants extracted from vanilla Minecraft 26.2
 // Sources: Mob.java, DifficultyInstance.java, DropChances.java,
