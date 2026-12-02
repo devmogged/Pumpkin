@@ -1133,7 +1133,10 @@ mod tests {
     #[tokio::test]
     async fn immune_dropped_stack_skips_damage_and_knockback()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{Entity, EntityBase, item::{ItemEntity, install_item_explosion_immunity}};
+        use crate::entity::{
+            Entity, EntityBase,
+            item::{ItemEntity, install_item_explosion_immunity},
+        };
         use pumpkin_data::entity::EntityType;
         use std::sync::Arc;
 
@@ -1162,9 +1165,19 @@ mod tests {
         let explosion = Explosion::new(4.0, center, BlockInteraction::Keep);
         let chunks = super::ExplosionChunks::around(&world, center, 10.0);
         explosion.damage_entities(&world, &chunks);
-        assert!(!immune.get_entity().removed.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(
+            !immune
+                .get_entity()
+                .removed
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
         assert_eq!(immune.get_entity().velocity.load(), before);
-        assert!(normal.get_entity().removed.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(
+            normal
+                .get_entity()
+                .removed
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
         world.level.shutdown().await;
         Ok(())
     }
