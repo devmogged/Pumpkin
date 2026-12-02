@@ -81,6 +81,15 @@ pub fn install_brewed_potion_hook(hook: BrewedPotionHook) -> bool {
     BREWED_POTION_HOOK.set(hook).is_ok()
 }
 
+type PlayerPreAttackHook = fn(&Player, &dyn EntityBase);
+static PRE_ATTACK_HOOK: OnceLock<PlayerPreAttackHook> = OnceLock::new();
+
+/// Observe a direct player attack before the weapon and its attributes are read.
+/// The observer may change the player's held item.
+pub fn install_player_pre_attack_hook(hook: PlayerPreAttackHook) -> bool {
+    PRE_ATTACK_HOOK.set(hook).is_ok()
+}
+
 #[derive(Clone, Debug)]
 pub enum CustomScoreboard {
     Java(Scoreboard),
@@ -1672,6 +1681,12 @@ impl Player {
     }
 
     pub fn attack(&self, victim: &Arc<dyn EntityBase>) {
+        if !self.living_entity.is_auto_spin_attack()
+            && !self.is_spectator()
+            && let Some(hook) = PRE_ATTACK_HOOK.get()
+        {
+            hook(self, victim.as_ref());
+        }
         self.attack_with_multiplier(victim, 1.0);
     }
 
