@@ -26,6 +26,7 @@ pub struct BlockDefinition {
     pub item_carrier: &'static Item,
     pub item_components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
     pub material: Option<BlockMaterial>,
+    pub fire: Option<BlockFire>,
     /// The first state is the default.
     pub states: Vec<StateDefinition>,
 }
@@ -35,6 +36,15 @@ pub struct BlockMaterial {
     pub template: &'static Block,
     pub hardness: Option<f32>,
     pub map_color: Option<u8>,
+}
+
+/// Fire behavior for a registered block, independent of the physical template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockFire {
+    pub spread_chance: u16,
+    pub burn_chance: u16,
+    pub ignited_by_lava: bool,
+    pub infinite_burn: bool,
 }
 
 /// An item with no block, frozen with the block definitions.
@@ -52,6 +62,8 @@ pub struct ItemDefinition {
 pub struct StateDefinition {
     pub properties: BTreeMap<String, String>,
     pub physical: &'static BlockState,
+    /// Native emission override, independent of the physical and wire templates.
+    pub luminance: Option<u8>,
     pub random_ticks: bool,
     pub carrier: BlockStateId,
     pub carrier_replacement: Option<BlockStateId>,
@@ -132,6 +144,7 @@ pub struct Registry {
     copper: HashMap<BlockId, ([BlockId; 8], usize)>,
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
+    fire: HashMap<BlockId, BlockFire>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -305,6 +318,15 @@ impl Registry {
                     physical.sound_type = p.sound_type;
                     physical.set_tool_required(p.tool_required);
                 }
+                if let Some(luminance) = state.luminance {
+                    if luminance > 15 {
+                        return Err(invalid("invalid custom block luminance"));
+                    }
+                    physical.luminance = luminance;
+                }
+                if let Some(fire) = def.fire {
+                    physical.set_burnable(fire.ignited_by_lava);
+                }
                 physical.id = BlockStateId::registered(raw);
                 physical.set_random_ticks(state.random_ticks);
                 if output.is_some() {
@@ -367,6 +389,9 @@ impl Registry {
             }));
 
             registry.blocks.insert(block_id, block);
+            if let Some(fire) = def.fire {
+                registry.fire.insert(block.id, fire);
+            }
             registry.names.insert(name, block);
             registry.item_names.insert(name, item);
             registry.items.insert(
@@ -505,6 +530,11 @@ impl Registry {
         self.states.get(&id)
     }
 
+    #[must_use]
+    pub fn fire(&self, id: BlockId) -> Option<BlockFire> {
+        self.fire.get(&id).copied()
+    }
+
     /// Register four oxidation stages followed by the matching four waxed stages.
     pub fn add_copper_family(&mut self, names: [&str; 8]) -> io::Result<()> {
         let mut family = [BlockId::AIR; 8];
@@ -638,6 +668,14 @@ pub fn block(name: &str) -> Option<&'static Block> {
 #[must_use]
 pub fn state(id: u32) -> Option<&'static StateEntry> {
     CONTENT.get()?.state(id)
+}
+
+#[must_use]
+pub fn fire(id: BlockId) -> Option<BlockFire> {
+    if id.as_u16() < BlockId::COUNT {
+        return None;
+    }
+    CONTENT.get()?.fire(id)
 }
 
 #[must_use]

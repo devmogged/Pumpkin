@@ -45,6 +45,83 @@ fn custom_physics_overrides_template_without_mutating_vanilla()
 }
 
 #[test]
+fn custom_luminance_is_per_state_and_survives_registry_reopen()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("registry.dat");
+    let mut block = definition("test:lamp");
+    block.states[0]
+        .properties
+        .insert("lit".into(), "false".into());
+    block.states[0].physical = Block::GLOWSTONE.default_state;
+    block.states[0].luminance = Some(0);
+    block.states.push(StateDefinition {
+        properties: [("lit".into(), "true".into())].into(),
+        physical: Block::STONE.default_state,
+        luminance: Some(14),
+        random_ticks: false,
+        carrier: Block::NOTE_BLOCK.default_state.id,
+        carrier_replacement: None,
+        shape: Vec::new(),
+    });
+    let registry = Registry::open(&file, std::slice::from_ref(&block), &[])?;
+    let first = registry.block("test:lamp").ok_or("missing lamp")?;
+    assert_eq!(first.states[0].luminance, 0);
+    assert_eq!(first.states[1].luminance, 14);
+    let reopened = Registry::open(&file, std::slice::from_ref(&block), &[])?;
+    let second = reopened.block("test:lamp").ok_or("missing lamp")?;
+    assert_eq!(second.states[1].id, first.states[1].id);
+    assert_eq!(second.states[1].luminance, 14);
+    assert_eq!(Block::GLOWSTONE.default_state.luminance, 15);
+    assert_eq!(Block::STONE.default_state.luminance, 0);
+    block.states[1].luminance = Some(16);
+    assert!(Registry::open(&file, &[block], &[]).is_err());
+    Ok(())
+}
+
+#[test]
+fn custom_fire_properties_keep_wide_rates_and_independent_lava_ignition()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("registry.dat");
+    let mut flammable = definition("test:flammable");
+    let fire = super::BlockFire {
+        spread_chance: 5,
+        burn_chance: 300,
+        ignited_by_lava: true,
+        infinite_burn: false,
+    };
+    flammable.fire = Some(fire);
+    let mut fireproof = definition("test:fireproof");
+    fireproof.states[0].physical = Block::OAK_PLANKS.default_state;
+    fireproof.fire = Some(super::BlockFire {
+        spread_chance: 0,
+        burn_chance: 0,
+        ignited_by_lava: false,
+        infinite_burn: true,
+    });
+    let registry = Registry::open(&file, &[flammable, fireproof], &[])?;
+    let block = registry
+        .block("test:flammable")
+        .ok_or("missing flammable")?;
+    assert!(block.default_state.burnable());
+    assert_eq!(registry.fire(block.id), Some(fire));
+    let block = registry
+        .block("test:fireproof")
+        .ok_or("missing fireproof")?;
+    assert!(!block.default_state.burnable());
+    assert!(
+        registry
+            .fire(block.id)
+            .is_some_and(|fire| fire.infinite_burn)
+    );
+    assert!(Block::OAK_PLANKS.default_state.burnable());
+    assert!(!Block::STONE.default_state.burnable());
+    assert_eq!(registry.fire(Block::OAK_PLANKS.id), None);
+    Ok(())
+}
+
+#[test]
 fn removed_slots_remain_reserved_after_restart() -> Result<(), Box<dyn std::error::Error>> {
     let world = tempfile::tempdir()?;
     let file = world.path().join("moddedmc/registry.dat");
@@ -97,10 +174,12 @@ fn definition(name: &str) -> BlockDefinition {
         item_carrier: &Item::PAPER,
         item_components: Vec::new(),
         material: None,
+        fire: None,
         states: vec![StateDefinition {
             random_ticks: false,
             properties: std::collections::BTreeMap::new(),
             physical: Block::STONE.default_state,
+            luminance: None,
             carrier: Block::NOTE_BLOCK.default_state.id,
             carrier_replacement: None,
             shape: Vec::new(),
@@ -125,6 +204,7 @@ fn pane_family_uses_physical_templates_not_wire_carriers() -> Result<(), Box<dyn
                 .map(|prop| (prop.key_str().to_owned(), prop.value_str().to_owned()))
                 .collect(),
             physical,
+            luminance: None,
             random_ticks: false,
             carrier: Block::NOTE_BLOCK.default_state.id,
             carrier_replacement: None,
@@ -185,6 +265,7 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
     block.states.push(StateDefinition {
         properties: [("waterlogged".into(), "true".into())].into(),
         physical: Block::STONE.default_state,
+        luminance: None,
         carrier: Block::NOTE_BLOCK.default_state.id,
         random_ticks: false,
         carrier_replacement: None,

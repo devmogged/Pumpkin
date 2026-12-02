@@ -973,10 +973,12 @@ mod content_tests {
                 item_carrier: &Item::PAPER,
                 item_components: Vec::new(),
                 material: None,
+                fire: None,
                 states: vec![StateDefinition {
                     random_ticks: false,
                     properties: std::collections::BTreeMap::new(),
                     physical: Block::STONE.default_state,
+                    luminance: None,
                     carrier: carrier.id,
                     carrier_replacement: Some(Block::NOTE_BLOCK.states[1].id),
                     shape: Vec::new(),
