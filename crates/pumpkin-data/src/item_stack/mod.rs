@@ -364,7 +364,12 @@ impl ItemStack {
     /// The stack returned to the crafting input after one item is consumed.
     #[must_use]
     pub fn crafting_remainder(&self) -> Option<Self> {
-        self.item.crafting_remainder.map(|item| Self::new(1, item))
+        let remainder = if self.item.id < Item::VANILLA_COUNT {
+            self.item.crafting_remainder
+        } else {
+            crate::content::crafting_remainder(self.item.id)
+        };
+        remainder.map(|item| Self::new(1, item))
     }
 
     #[must_use]

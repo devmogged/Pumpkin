@@ -578,6 +578,7 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
         carrier: &Item::IRON_INGOT,
         components: Vec::new(),
         client_components: Vec::new(),
+        crafting_remainder: None,
     };
     let first = Registry::open(&file, &[definition("test:shaft")], &[alloy()])?;
     let id = first
@@ -591,6 +592,7 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
         carrier: &Item::IRON_NUGGET,
         components: Vec::new(),
         client_components: Vec::new(),
+        crafting_remainder: None,
     };
     let second = Registry::open(&file, &[definition("test:shaft")], &[nugget, alloy()])?;
     let item = *second.item_names.get("test:alloy").ok_or("missing alloy")?;
@@ -611,6 +613,7 @@ fn standalone_items_keep_their_ids_and_carrier_components() -> Result<(), Box<dy
         carrier: &Item::STICK,
         components: Vec::new(),
         client_components: Vec::new(),
+        crafting_remainder: None,
     };
     assert!(Registry::open(&file, &[definition("test:shaft")], &[clash]).is_err());
     Ok(())

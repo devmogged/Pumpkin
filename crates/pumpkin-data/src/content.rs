@@ -57,6 +57,7 @@ pub struct ItemDefinition {
     pub components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
     /// Stock-client defaults that have no effect on the server's item behaviour.
     pub client_components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
+    pub crafting_remainder: Option<String>,
 }
 
 pub struct StateDefinition {
@@ -150,6 +151,7 @@ pub struct Registry {
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
     fire: HashMap<BlockId, BlockFire>,
+    crafting_remainders: HashMap<u16, &'static Item>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -497,6 +499,20 @@ impl Registry {
             );
         }
 
+        for def in item_definitions {
+            if let Some(remainder) = &def.crafting_remainder {
+                let item = registry.item_names[def.name.as_str()];
+                let remainder = registry
+                    .item_names
+                    .get(remainder.as_str())
+                    .copied()
+                    .or_else(|| Item::from_registry_key(remainder))
+                    .filter(|item| **item != Item::AIR)
+                    .ok_or_else(|| invalid("unknown crafting remainder item"))?;
+                registry.crafting_remainders.insert(item.id, remainder);
+            }
+        }
+
         if registry
             .replacements
             .values()
@@ -690,6 +706,11 @@ pub fn fire(id: BlockId) -> Option<BlockFire> {
 #[must_use]
 pub fn item(id: u16) -> Option<&'static ItemEntry> {
     CONTENT.get()?.items.get(&id)
+}
+
+#[must_use]
+pub fn crafting_remainder(id: u16) -> Option<&'static Item> {
+    CONTENT.get()?.crafting_remainders.get(&id).copied()
 }
 
 /// Look up a custom copper block as a member of an installed family.

@@ -998,6 +998,7 @@ mod content_tests {
                     DataComponent::MaxStackSize,
                     Box::new(pumpkin_data::data_component_impl::MaxStackSizeImpl { size: 3 }),
                 )],
+                crafting_remainder: None,
             }],
         )?;
         let block = registry.block("test:machine").ok_or("missing definition")?;
