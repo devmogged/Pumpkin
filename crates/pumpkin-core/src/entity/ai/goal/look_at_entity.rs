@@ -84,6 +84,18 @@ impl LookAtEntityGoal {
         chance: f32,
         look_forward: bool,
     ) -> Self {
+        Self::matching_entity(mob_weak, target_match, range, chance, look_forward)
+    }
+
+    /// Construct from a loaded entity handle, including dynamically registered mobs.
+    #[must_use]
+    pub fn matching_entity(
+        mob_weak: Weak<dyn EntityBase>,
+        target_match: TargetMatch,
+        range: f32,
+        chance: f32,
+        look_forward: bool,
+    ) -> Self {
         let target_predicate = Self::create_target_predicate(mob_weak, target_match, range);
         Self {
             goal_control: Controls::LOOK,
@@ -126,7 +138,7 @@ impl LookAtEntityGoal {
     }
 
     fn create_target_predicate(
-        mob_weak: Weak<dyn Mob>,
+        mob_weak: Weak<dyn EntityBase>,
         target_match: TargetMatch,
         range: f32,
     ) -> TargetPredicate {
@@ -277,11 +289,16 @@ mod tests {
         };
         let looker = spawn(0.5);
         let target = spawn(4.5);
-        let mob: Arc<dyn Mob> = looker.clone();
+        let mob: Arc<dyn EntityBase> = looker.clone();
         let slot = Arc::new(LookTargetSlot::default());
-        let mut goal =
-            LookAtEntityGoal::new(Arc::downgrade(&mob), &EntityType::PLAYER, 6.0, 1.0, false)
-                .with_target_slot(slot.clone());
+        let mut goal = LookAtEntityGoal::matching_entity(
+            Arc::downgrade(&mob),
+            TargetMatch::Type(&EntityType::PLAYER),
+            6.0,
+            1.0,
+            false,
+        )
+        .with_target_slot(slot.clone());
 
         assert!(
             !goal.can_start(looker.as_ref()),
