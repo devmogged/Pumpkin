@@ -25,6 +25,11 @@ pub fn matches_id(expected: &str, actual: &str) -> bool {
 #[must_use]
 pub fn matches_tag_or_id(registry_key: RegistryKey, expected: &str, actual: &str) -> bool {
     if let Some(tag_name) = expected.strip_prefix('#') {
+        if registry_key == RegistryKey::Item {
+            return pumpkin_data::item::Item::from_registry_key(actual).is_some_and(|item| {
+                crate::data::datapack::tag_loader::advancement_item_tag_contains(tag_name, item.id)
+            });
+        }
         if let Some(values) = get_tag_values(registry_key, tag_name) {
             let act_clean = actual.strip_prefix("minecraft:").unwrap_or(actual);
             return values.iter().any(|v| {
