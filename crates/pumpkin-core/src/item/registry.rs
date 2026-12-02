@@ -374,6 +374,7 @@ mod tests {
             BlockActionResult::Success,
             BlockActionResult::SuccessServer,
             BlockActionResult::Consume,
+            BlockActionResult::ConsumeWithHandCommit,
             BlockActionResult::Fail,
             BlockActionResult::PassToDefaultBlockAction,
         ] {
