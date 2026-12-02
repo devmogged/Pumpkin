@@ -415,7 +415,9 @@ fn can_waterlog(block: &Block, state: &BlockState) -> bool {
     {
         return allowed
             && !state.is_waterlogged()
-            && block.set_waterlogged(state.id, true).is_some();
+            && block
+                .set_waterlogged(state.id, true)
+                .is_some_and(|id| id.is_waterlogged());
     }
     !state.is_waterlogged()
         && block.properties(state.id).is_some_and(|properties| {
