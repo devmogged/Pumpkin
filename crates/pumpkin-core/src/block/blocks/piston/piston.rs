@@ -47,6 +47,9 @@ impl PistonBlock {
         if state.is_air() {
             return true;
         }
+        if crate::world::is_protected_cell(state.id) {
+            return false;
+        }
         // Vanilla hardcoded them aswell
         if block == &Block::OBSIDIAN
             || block == &Block::CRYING_OBSIDIAN

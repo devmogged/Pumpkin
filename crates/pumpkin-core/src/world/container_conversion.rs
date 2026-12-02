@@ -276,7 +276,11 @@ fn replace(
                         relative.y,
                         relative.z as usize,
                         destination,
-                        |current| current == state,
+                        |current| {
+                            current == state
+                                && !super::is_protected_cell(current)
+                                && !super::is_protected_cell(destination)
+                        },
                     )
                     .is_some()
             };

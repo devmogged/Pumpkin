@@ -1025,6 +1025,10 @@ impl<'a> Explosion<'a> {
                     if state.is_air() {
                         continue;
                     }
+                    if super::is_protected_cell(state.id) {
+                        world.break_block_naturally(pos, None, false, BlockFlags::NOTIFY_ALL);
+                        continue;
+                    }
                     let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
 
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
