@@ -24,7 +24,7 @@ use rand::RngExt;
 
 pub struct BoneMealItem;
 
-type BonemealHook = fn(&World, Option<&dyn EntityBase>, BlockPos, BlockStateId) -> bool;
+pub type BonemealHook = fn(&World, Option<&dyn EntityBase>, BlockPos, BlockStateId) -> bool;
 static BONEMEAL_HOOK: OnceLock<BonemealHook> = OnceLock::new();
 
 /// Install a synchronous override before native crop growth.
@@ -85,9 +85,14 @@ impl BoneMealItem {
         pos: &BlockPos,
         actor: Option<&dyn EntityBase>,
     ) -> bool {
-        let (block, state) = world.get_block_and_state(pos);
-        if BONEMEAL_HOOK.get().is_some_and(|hook| hook(world, actor, *pos, state.id))
-            || world.block_registry.bone_meal(block, world, pos, state.id)
+        let Some(state) = world.get_block_state_id_if_loaded(pos) else {
+            return false;
+        };
+        let block = Block::from_state_id(state);
+        if BONEMEAL_HOOK
+            .get()
+            .is_some_and(|hook| hook(world, actor, *pos, state))
+            || world.block_registry.bone_meal(block, world, pos, state)
         {
             stack.decrement(1);
             if stack.item_count == 0 {
