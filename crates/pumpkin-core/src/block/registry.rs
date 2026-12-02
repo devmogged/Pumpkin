@@ -535,6 +535,48 @@ pub fn install_block_placed_hook(hook: BlockPlacedHook) -> bool {
     BLOCK_PLACED_HOOK.set(hook).is_ok()
 }
 
+/// Authorizes the player's native block placement (true) or destruction (false).
+/// The callback must only inspect the live world and player.
+pub type PlayerBlockPermissionHook = fn(&World, &Player, BlockPos, BlockStateId, bool) -> bool;
+static PLAYER_BLOCK_PERMISSION: std::sync::OnceLock<PlayerBlockPermissionHook> =
+    std::sync::OnceLock::new();
+
+pub fn install_player_block_permission_hook(hook: PlayerBlockPermissionHook) -> bool {
+    PLAYER_BLOCK_PERMISSION.set(hook).is_ok()
+}
+
+pub(crate) fn player_block_allowed(
+    world: &World,
+    player: &Player,
+    position: BlockPos,
+    state: BlockStateId,
+    placing: bool,
+) -> bool {
+    state.is_vanilla()
+        || PLAYER_BLOCK_PERMISSION
+            .get()
+            .is_none_or(|hook| hook(world, player, position, state, placing))
+}
+
+pub(crate) fn resync_denied_block_action(
+    world: &World,
+    player: &Player,
+    position: BlockPos,
+    hand: pumpkin_util::Hand,
+) {
+    if let crate::net::ClientPlatform::Java(client) = player.client.as_ref() {
+        client.sync_block_state_to_client(world, position);
+        let inventory = player.inventory();
+        let slot = match hand {
+            pumpkin_util::Hand::Right => usize::from(inventory.get_selected_slot()),
+            pumpkin_util::Hand::Left => {
+                pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT
+            }
+        };
+        player.sync_hand_slot(slot, inventory.get_stack_in_hand(hand));
+    }
+}
+
 pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
@@ -959,6 +1001,18 @@ impl BlockRegistry {
                 buildable = false;
                 break;
             }
+        }
+
+        if !player_block_allowed(&world, player, final_block_pos, new_state, true) {
+            if let Ok(hand) = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0) {
+                resync_denied_block_action(&world, player, final_block_pos, hand);
+            }
+            if clicked_block_pos != final_block_pos
+                && let crate::net::ClientPlatform::Java(client) = player.client.as_ref()
+            {
+                client.sync_block_state_to_client(&world, clicked_block_pos);
+            }
+            return Ok(None);
         }
 
         let mut can_build_event = crate::plugin::block::block_can_build::BlockCanBuildEvent {

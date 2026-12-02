@@ -6935,6 +6935,25 @@ impl World {
             return None;
         }
 
+        if let Some(player) = cause
+            && !crate::block::registry::player_block_allowed(
+                self,
+                player,
+                *position,
+                broken_block_state.id,
+                false,
+            )
+        {
+            drop(_mutation);
+            crate::block::registry::resync_denied_block_action(
+                self,
+                player,
+                *position,
+                pumpkin_util::Hand::Right,
+            );
+            return None;
+        }
+
         let mut flags = flags;
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
