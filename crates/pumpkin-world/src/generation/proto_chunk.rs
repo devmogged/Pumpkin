@@ -76,6 +76,14 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn try_get_proto_chunk(&self, chunk_x: i32, chunk_z: i32) -> Option<&ProtoChunk>;
 
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
+    /// Unlike ordinary generation reads, distinguish unavailable terrain from air.
+    fn native_feature_state(&self, pos: &Vector3<i32>) -> Option<BlockStateId> {
+        let chunk = self.get_chunk(pos.x >> 4, pos.z >> 4)?;
+        let bottom = i32::from(chunk.bottom_y());
+        (chunk.stage >= StagedChunkEnum::Carvers
+            && (bottom..bottom + i32::from(chunk.height())).contains(&pos.y))
+        .then(|| chunk.get_block_state(pos))
+    }
     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
@@ -1662,6 +1670,7 @@ impl ProtoChunk {
                     );
                 }
             }
+            super::native_features::run_step(cache, generator, step);
         }
 
         cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;

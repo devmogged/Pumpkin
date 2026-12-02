@@ -268,6 +268,36 @@ impl GenerationCache for Cache {
         Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
     }
 
+    fn native_feature_state(&self, pos: &Vector3<i32>) -> Option<BlockStateId> {
+        let dx = (pos.x >> 4) - self.x;
+        let dz = (pos.z >> 4) - self.z;
+        if !(0..self.size).contains(&dx) || !(0..self.size).contains(&dz) {
+            return None;
+        }
+        match self.chunks.get((dx * self.size + dz) as usize)? {
+            Chunk::Level(data) => {
+                let bottom = data.section.min_y;
+                let top = bottom + (data.section.count as i32) * 16;
+                (bottom..top)
+                    .contains(&pos.y)
+                    .then(|| {
+                        data.section.get_block_absolute_y(
+                            (pos.x & 15) as usize,
+                            pos.y,
+                            (pos.z & 15) as usize,
+                        )
+                    })
+                    .flatten()
+            }
+            Chunk::Proto(chunk) => {
+                let bottom = i32::from(chunk.bottom_y());
+                (chunk.stage >= StagedChunkEnum::Carvers
+                    && (bottom..bottom + i32::from(chunk.height())).contains(&pos.y))
+                .then(|| chunk.get_block_state(pos))
+            }
+        }
+    }
+
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
         let dx = (pos.x >> 4) - self.x;
         let dz = (pos.z >> 4) - self.z;
@@ -760,9 +790,35 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chunk, SurfaceBiomeNeighborhood};
+    use super::{Cache, Chunk, GenerationCache, SurfaceBiomeNeighborhood};
     use crate::chunk::ChunkData;
     use pumpkin_data::biome::Biome;
+    use pumpkin_data::{Block, BlockStateId};
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[test]
+    fn native_feature_reads_distinguish_completed_neighbors_from_missing_terrain() {
+        let chunk = ChunkData::empty_sync(12, -4);
+        chunk.set_block_absolute_y(15, 10, 0, Block::STONE.default_state.id);
+        let mut cache = Cache::new(12, -4, 1);
+        cache.chunks.push(Chunk::Level(chunk));
+        assert_eq!(
+            cache.native_feature_state(&Vector3::new(207, 10, -64)),
+            Some(Block::STONE.default_state.id)
+        );
+        assert_eq!(
+            cache.native_feature_state(&Vector3::new(206, 10, -64)),
+            Some(BlockStateId::AIR)
+        );
+        assert_eq!(
+            cache.native_feature_state(&Vector3::new(208, 10, -64)),
+            None
+        );
+        assert_eq!(
+            cache.native_feature_state(&Vector3::new(207, i32::MIN, -64)),
+            None
+        );
+    }
 
     #[test]
     fn surface_biome_snapshot_copies_level_chunk_palettes() {
