@@ -69,6 +69,14 @@ pub enum ItemLossCause {
 pub type ItemLossVeto = fn(&Arc<World>, &ItemStack, ItemLossCause) -> bool;
 static ITEM_LOSS_VETO: OnceLock<ItemLossVeto> = OnceLock::new();
 
+/// Read-only decision over the dropped stack, before explosion damage or impulse.
+pub type ItemExplosionImmunity = fn(&Arc<World>, &ItemStack) -> bool;
+static ITEM_EXPLOSION_IMMUNITY: OnceLock<ItemExplosionImmunity> = OnceLock::new();
+
+pub fn install_item_explosion_immunity(hook: ItemExplosionImmunity) -> bool {
+    ITEM_EXPLOSION_IMMUNITY.set(hook).is_ok()
+}
+
 pub fn install_item_loss_veto(hook: ItemLossVeto) -> bool {
     ITEM_LOSS_VETO.set(hook).is_ok()
 }
@@ -726,6 +734,18 @@ impl ItemEntity {
 }
 
 impl EntityBase for ItemEntity {
+    fn is_immune_to_explosion(&self) -> bool {
+        let Some(hook) = ITEM_EXPLOSION_IMMUNITY.get() else {
+            return false;
+        };
+        let snapshot = self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        !snapshot.is_empty() && hook(&self.entity.world.load(), &snapshot)
+    }
+
     fn dampens_vibrations(&self) -> bool {
         self.item_stack
             .lock()
