@@ -4070,7 +4070,7 @@ impl World {
         self.send_player_equipment(&player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .send_current_equipment_attribute_modifiers(Some(player.inventory.held_item()));
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -4625,7 +4625,7 @@ impl World {
         self.send_player_equipment(player);
         player
             .living_entity
-            .send_current_equipment_attribute_modifiers();
+            .send_current_equipment_attribute_modifiers(Some(player.inventory.held_item()));
 
         if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref()
             && server.advanced_config.recipe.send_recipes

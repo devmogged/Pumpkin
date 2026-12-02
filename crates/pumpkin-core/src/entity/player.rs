@@ -8976,7 +8976,7 @@ impl EntityBase for Player {
         }
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
         self.living_entity
-            .apply_current_equipment_attribute_modifiers();
+            .apply_current_equipment_attribute_modifiers(Some(self.inventory.held_item()));
 
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
@@ -10331,6 +10331,69 @@ mod tests {
         nbt.put("RootVehicle", NbtTag::Compound(root_vehicle));
 
         assert_eq!(read_root_vehicle(&nbt), Some(expected));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn loaded_selected_hotbar_item_restores_attack_attributes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{EntityBase, Player};
+        use crate::{
+            data::VanillaData,
+            net::{ClientPlatform, GameProfile, PlayerConfig},
+        };
+        use arc_swap::ArcSwap;
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_data::{attributes::Attributes, item::Item, item_stack::ItemStack};
+        use pumpkin_util::GameMode;
+
+        let directory = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: directory
+                .path()
+                .join("world")
+                .to_string_lossy()
+                .into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let server = Server::new(
+            basic,
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let player = Player::new(
+            Arc::new(ClientPlatform::simulated_player(false)),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "EquipmentTest".into(),
+                properties: ArcSwap::from_pointee(vec![]),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        );
+
+        let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD)
+            .to_nbt()
+            .ok_or("Sword did not serialize")?;
+        sword.put_byte("Slot", 4);
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("SelectedItemSlot", 4);
+        nbt.put("Inventory", NbtTag::List(vec![NbtTag::Compound(sword)]));
+
+        player.read_nbt_non_mut(&nbt);
+        assert_eq!(player.inventory.get_selected_slot(), 4);
+        assert_eq!(player.inventory.held_item().item.id, Item::DIAMOND_SWORD.id);
+        let living = &player.living_entity;
+        assert_eq!(living.get_attribute_value(&Attributes::ATTACK_DAMAGE), 7.0);
+        assert!((living.get_attribute_value(&Attributes::ATTACK_SPEED) - 1.6).abs() < 1e-6);
+        Ok(())
     }
 
     struct TransferHandler;
