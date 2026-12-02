@@ -1474,10 +1474,12 @@ mod tests {
                 item_carrier: &Item::PAPER,
                 item_components: Vec::new(),
                 material: None,
+                fire: None,
                 states: vec![StateDefinition {
                     random_ticks: false,
                     properties: Default::default(),
                     physical: Block::STONE.default_state,
+                    luminance: None,
                     carrier,
                     carrier_replacement: None,
                     shape: Vec::new(),
