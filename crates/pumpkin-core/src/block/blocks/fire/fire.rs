@@ -1,5 +1,6 @@
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::HorizontalAxis;
+use pumpkin_data::content;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::fluid::Fluid;
@@ -41,7 +42,7 @@ impl FireBlock {
             return false;
         }
 
-        block.flammable.as_ref().is_some_and(|f| f.burn_chance > 0)
+        Self::get_burn_odds(block) > 0
     }
 
     fn are_blocks_around_flammable(block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
@@ -97,9 +98,7 @@ impl FireBlock {
             if *world.get_fluid(&pos.offset(dir.to_offset())) != Fluid::EMPTY {
                 continue; // Skip if there is a fluid
             }
-            if let Some(flammable) = &neighbor_block.flammable {
-                total_burn_chance = total_burn_chance.max(i32::from(flammable.spread_chance));
-            }
+            total_burn_chance = total_burn_chance.max(Self::get_spread_odds(neighbor_block));
         }
 
         total_burn_chance
@@ -115,7 +114,22 @@ impl FireBlock {
 
     // Get burn odds for a block, used in try_spreading_fire
     fn get_burn_odds(block: &Block) -> i32 {
-        block.flammable.as_ref().map_or(0, |f| f.burn_chance.into())
+        content::fire(block.id).map_or_else(
+            || block.flammable.as_ref().map_or(0, |f| f.burn_chance.into()),
+            |f| f.burn_chance.into(),
+        )
+    }
+
+    fn get_spread_odds(block: &Block) -> i32 {
+        content::fire(block.id).map_or_else(
+            || {
+                block
+                    .flammable
+                    .as_ref()
+                    .map_or(0, |f| f.spread_chance.into())
+            },
+            |f| f.spread_chance.into(),
+        )
     }
 
     fn is_increased_burnout_biome(world: &World, pos: &BlockPos) -> bool {
@@ -265,18 +279,19 @@ impl BlockBehaviour for FireBlock {
         let block_below = world.get_block(&pos.down());
 
         // Check for infiniburn blocks (depending on dimension)
-        let infiniburn = match world.dimension.id {
-            id if id == Dimension::OVERWORLD.id => {
-                block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_OVERWORLD)
-            }
-            id if id == Dimension::THE_NETHER.id => {
-                block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_NETHER)
-            }
-            id if id == Dimension::THE_END.id => {
-                block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_END)
-            }
-            _ => false,
-        };
+        let infiniburn = content::fire(block_below.id).is_some_and(|fire| fire.infinite_burn)
+            || match world.dimension.id {
+                id if id == Dimension::OVERWORLD.id => {
+                    block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_OVERWORLD)
+                }
+                id if id == Dimension::THE_NETHER.id => {
+                    block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_NETHER)
+                }
+                id if id == Dimension::THE_END.id => {
+                    block_below.has_tag(&tag::Block::MINECRAFT_INFINIBURN_END)
+                }
+                _ => false,
+            };
 
         let mut fire_props = FireProperties::from_state_id(block_state.id);
         let age = fire_props.age;

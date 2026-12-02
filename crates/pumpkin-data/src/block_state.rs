@@ -141,6 +141,14 @@ impl BlockState {
         self.state_flags & BURNABLE != 0
     }
 
+    pub fn set_burnable(&mut self, burnable: bool) {
+        if burnable {
+            self.state_flags |= BURNABLE;
+        } else {
+            self.state_flags &= !BURNABLE;
+        }
+    }
+
     #[must_use]
     pub const fn tool_required(&self) -> bool {
         self.state_flags & TOOL_REQUIRED != 0
