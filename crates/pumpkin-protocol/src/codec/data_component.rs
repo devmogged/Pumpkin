@@ -3107,7 +3107,14 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            seq.write_var_int(&VarInt(0))?;
+            let id = pumpkin_data::banner_registry::active()
+                .raw_id(&layer.pattern)
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(|id| id.checked_add(1))
+                .ok_or_else(|| {
+                    WritingError::Message(format!("Unknown banner pattern {}", layer.pattern))
+                })?;
+            seq.write_var_int(&VarInt(id))?;
             seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
         }
         Ok(())
@@ -3117,11 +3124,21 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
         let len = read_count(seq, usize::MAX)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..len {
-            let _pattern = seq.get_var_int()?.0;
-            let color_id = seq.get_var_int()?.0 as u8;
-            let color = pumpkin_data::dye_color::DyeColor::by_id(color_id).unwrap_or_default();
+            let reference = seq.get_var_int()?.0;
+            let pattern = reference
+                .checked_sub(1)
+                .and_then(|id| u32::try_from(id).ok())
+                .and_then(|id| pumpkin_data::banner_registry::active().name(id))
+                .ok_or_else(|| {
+                    ReadingError::Message(format!("Unknown banner pattern reference {reference}"))
+                })?;
+            let color_id = seq.get_var_int()?.0;
+            let color = u8::try_from(color_id)
+                .ok()
+                .and_then(pumpkin_data::dye_color::DyeColor::by_id)
+                .ok_or_else(|| ReadingError::Message(format!("Unknown banner color {color_id}")))?;
             layers.push(pumpkin_data::data_component_impl::BannerPatternLayer {
-                pattern: String::new(),
+                pattern: pattern.to_owned(),
                 color,
             });
         }
@@ -3690,6 +3707,33 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_layers_use_registered_holder_ids() {
+        let registry = pumpkin_data::banner_registry::active();
+        let pattern = "minecraft:base";
+        let id = registry.raw_id(pattern).unwrap();
+        let layer = pumpkin_data::data_component_impl::BannerPatternLayer {
+            pattern: pattern.to_owned(),
+            color: pumpkin_data::dye_color::DyeColor::by_id(1).unwrap(),
+        };
+        let component = BannerPatternsImpl {
+            layers: vec![layer],
+        };
+        let mut bytes = Vec::new();
+        component.serialize(&mut bytes).unwrap();
+        let mut input = bytes.as_slice();
+        assert_eq!(input.get_var_int().unwrap().0, 1);
+        assert_eq!(input.get_var_int().unwrap().0, id as i32 + 1);
+        assert_eq!(input.get_var_int().unwrap().0, 1);
+        assert!(input.is_empty());
+        assert_eq!(
+            BannerPatternsImpl::deserialize(&mut bytes.as_slice()).unwrap(),
+            component
+        );
+        assert!(BannerPatternsImpl::deserialize(&mut [1u8, 0, 1].as_slice()).is_err());
+        assert!(BannerPatternsImpl::deserialize(&mut [1u8, 1, 127].as_slice()).is_err());
+    }
 
     fn textured_profile() -> ProfileImpl {
         ProfileImpl {

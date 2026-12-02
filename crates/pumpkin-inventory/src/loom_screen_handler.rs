@@ -19,7 +19,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::sound::Sound;
-use pumpkin_data::tag::{self, BannerPattern, RegistryKey, Taggable, get_tag_values};
+use pumpkin_data::tag::{self, BannerPattern, Taggable};
 use pumpkin_protocol::java::server::play::SlotActionType;
 
 pub const NO_ITEM_REQUIRED_PATTERNS: &[&str] = BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
@@ -37,7 +37,7 @@ pub fn is_dye_item(stack: &ItemStack) -> bool {
 
 #[must_use]
 pub fn is_pattern_item(stack: &ItemStack) -> bool {
-    stack.item.has_tag(&tag::Item::MINECRAFT_LOOM_PATTERNS)
+    pumpkin_data::banner_registry::active().is_loom_item(stack.item.id)
         && stack
             .get_data_component::<ProvidesBannerPatternsImpl>()
             .is_some()
@@ -50,36 +50,18 @@ pub fn get_dye_color(stack: &ItemStack) -> Option<DyeColor> {
 
 #[must_use]
 pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
+    let registry = pumpkin_data::banner_registry::active();
     if pattern_stack.is_empty() {
-        return BannerPattern::MINECRAFT_NO_ITEM_REQUIRED
-            .0
-            .iter()
-            .map(|s| {
-                if s.contains(':') {
-                    (*s).to_string()
-                } else {
-                    format!("minecraft:{s}")
-                }
-            })
-            .collect();
+        return registry.patterns("minecraft:no_item_required");
     }
 
+    if !is_pattern_item(pattern_stack) {
+        return Vec::new();
+    }
     let Some(provides) = pattern_stack.get_data_component::<ProvidesBannerPatternsImpl>() else {
         return Vec::new();
     };
-    let tag_name = provides.key.strip_prefix('#').unwrap_or(&provides.key);
-    get_tag_values(RegistryKey::BannerPattern, tag_name).map_or_else(Vec::new, |values| {
-        values
-            .iter()
-            .map(|s| {
-                if s.contains(':') {
-                    (*s).to_string()
-                } else {
-                    format!("minecraft:{s}")
-                }
-            })
-            .collect()
-    })
+    registry.patterns(&provides.key)
 }
 
 pub struct LoomPropertyDelegate(Arc<AtomicI32>);
@@ -223,8 +205,21 @@ impl LoomScreenHandler {
     }
 
     pub fn select_pattern(&mut self, pattern: &str) {
-        let clean_pattern = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
-        self.setup_result_slot(clean_pattern);
+        let name = if pattern.contains(':') {
+            pattern.to_owned()
+        } else {
+            format!("minecraft:{pattern}")
+        };
+        self.slots_changed();
+        if let Some(index) = self.selectable_patterns.iter().position(|p| p == &name) {
+            self.selected_banner_pattern_index
+                .store(index as i32, Ordering::Relaxed);
+            self.setup_result_slot(&name);
+        } else {
+            self.selected_banner_pattern_index
+                .store(Self::PATTERN_NOT_SET, Ordering::Relaxed);
+            self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
+        }
     }
 
     fn setup_result_slot(&self, pattern: &str) {
@@ -233,6 +228,14 @@ impl LoomScreenHandler {
 
         let result = if !banner_stack.is_empty()
             && !dye_stack.is_empty()
+            && is_banner_item(banner_stack.item)
+            && is_dye_item(&dye_stack)
+            && get_selectable_patterns(&self.input_inventory.get_stack(2))
+                .iter()
+                .any(|candidate| candidate == pattern)
+            && banner_stack
+                .get_data_component::<BannerPatternsImpl>()
+                .is_none_or(|layers| layers.layers.len() < 6)
             && let Some(pattern_color) = get_dye_color(&dye_stack)
         {
             banner_stack.item_count = 1;
@@ -287,6 +290,7 @@ impl ScreenHandler for LoomScreenHandler {
     }
 
     fn on_button_click(&mut self, _player: &dyn InventoryPlayer, button_id: i32) -> bool {
+        self.slots_changed();
         if button_id >= 0 && (button_id as usize) < self.selectable_patterns.len() {
             self.selected_banner_pattern_index
                 .store(button_id, Ordering::Relaxed);

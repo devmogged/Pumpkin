@@ -593,6 +593,37 @@ impl DatapackManager {
         tags
     }
 
+    /// Freeze the banner registry and its tags at startup. The same raw IDs
+    /// are sent to clients, used in item components and used for loom selection.
+    pub(crate) fn install_banner_registry(&self) {
+        use pumpkin_data::{
+            banner_registry::BannerRegistry,
+            item::Item,
+            tag::{RegistryKey, get_latest_map},
+        };
+        let entries = self.get_dynamic_registry_entries("minecraft:banner_pattern");
+        let names = entries.iter().map(|entry| entry.entry_id.clone()).collect();
+        let mut tags = self.worldgen_tags("banner_pattern", RegistryKey::BannerPattern, |name| {
+            self.get_dynamic_registry_raw_id("minecraft:banner_pattern", name)
+                .and_then(|id| u16::try_from(id).ok())
+        });
+        if tags.is_empty() {
+            tags = get_latest_map(RegistryKey::BannerPattern)
+                .entries()
+                .map(|(&name, value)| (name.to_owned(), value.1.to_vec()))
+                .collect();
+        }
+        let item_tags = self.worldgen_tags("item", RegistryKey::Item, |name| {
+            Item::from_registry_key(name).map(|item| item.id)
+        });
+        let loom_items = item_tags
+            .get("minecraft:loom_patterns")
+            .cloned()
+            .unwrap_or_else(|| pumpkin_data::tag::Item::MINECRAFT_LOOM_PATTERNS.1.to_vec());
+        let _ =
+            pumpkin_data::banner_registry::install(BannerRegistry::new(names, tags, loom_items));
+    }
+
     pub(crate) fn worldgen_block_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {
         self.worldgen_tags("block", pumpkin_data::tag::RegistryKey::Block, |name| {
             pumpkin_data::Block::from_registry_key(name).map(|block| block.id.as_u16())

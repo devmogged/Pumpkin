@@ -24,7 +24,8 @@ impl PendingConnection {
         self.send_packet_now(
             &CUpdateTags::new(&tags)
                 .with_block_tags(&block_tags)
-                .with_item_tags(&item_tags),
+                .with_item_tags(&item_tags)
+                .with_banner_tags(pumpkin_data::banner_registry::active().tags()),
         )
         .await;
         self.send_packet_now(&CFinishConfig).await;

@@ -10,6 +10,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 const DIMENSION_TYPE_REGISTRY: &str = "minecraft:dimension_type";
+const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
 
 /// Represents a single dynamic registry holding all its entries in canonical network order.
 #[derive(Clone, Debug, Default)]
@@ -167,8 +168,12 @@ impl DynamicRegistryManager {
             .freeze_worldgen_registries
             .load(Ordering::Acquire)
             .then(|| {
-                [BIOME_REGISTRY, DIMENSION_TYPE_REGISTRY]
-                    .map(|key| (key, reg_guard.get(key).cloned()))
+                [
+                    BIOME_REGISTRY,
+                    DIMENSION_TYPE_REGISTRY,
+                    BANNER_PATTERN_REGISTRY,
+                ]
+                .map(|key| (key, reg_guard.get(key).cloned()))
             });
         (*reg_guard).clone_from(&self.base_registries);
         (*order_guard).clone_from(&self.base_synced_order);

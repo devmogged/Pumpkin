@@ -354,6 +354,7 @@ impl Server {
             )
             .map_err(WorldInfoError::DeserializationError)?;
         datapack_manager.freeze_worldgen_registries();
+        datapack_manager.install_banner_registry();
         info!(
             "Enabled dimensions: {:?}",
             dimensions

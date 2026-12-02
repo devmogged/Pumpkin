@@ -48,6 +48,9 @@ pub mod translation;
 #[path = "generated/registry.rs"]
 pub mod registry;
 
+#[cfg(all(feature = "registry", feature = "tag"))]
+pub mod banner_registry;
+
 #[cfg(feature = "screen")]
 #[rustfmt::skip]
 #[path = "generated/screen.rs"]
