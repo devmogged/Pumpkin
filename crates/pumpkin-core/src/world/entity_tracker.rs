@@ -691,9 +691,9 @@ impl TrackedEntity {
         }
 
         if let Some(living) = self.entity.get_living_entity() {
-            if let Ok(equipment_guard) = living.entity_equipment.try_lock() {
+            if let Some(visible_equipment) = living.try_visible_equipment() {
                 let mut equipment_list = Vec::new();
-                for (slot, item_stack) in &equipment_guard.equipment {
+                for (slot, item_stack) in &visible_equipment {
                     if !item_stack.is_empty() {
                         equipment_list.push((slot.discriminant(), item_stack.clone()));
                     }
@@ -723,7 +723,7 @@ impl TrackedEntity {
                             };
 
                             if let Some(main_hand) =
-                                equipment_guard.equipment.get(&EquipmentSlot::MAIN_HAND)
+                                visible_equipment.get(&EquipmentSlot::MAIN_HAND)
                                 && !main_hand.is_empty()
                             {
                                 let pkt = CMobEquipment {
@@ -737,8 +737,7 @@ impl TrackedEntity {
                                     client.try_enqueue_packet(data);
                                 }
                             }
-                            if let Some(off_hand) =
-                                equipment_guard.equipment.get(&EquipmentSlot::OFF_HAND)
+                            if let Some(off_hand) = visible_equipment.get(&EquipmentSlot::OFF_HAND)
                                 && !off_hand.is_empty()
                             {
                                 let pkt = CMobEquipment {
@@ -753,7 +752,7 @@ impl TrackedEntity {
                                 }
                             }
                             let get_desc = |slot: &EquipmentSlot| {
-                                equipment_guard.equipment.get(slot).map_or_else(
+                                visible_equipment.get(slot).map_or_else(
                                     NetworkItemStackDescriptor::default,
                                     NetworkItemStackDescriptor::from,
                                 )
@@ -767,8 +766,7 @@ impl TrackedEntity {
                             ]
                             .into_iter()
                             .any(|s| {
-                                equipment_guard
-                                    .equipment
+                                visible_equipment
                                     .get(s)
                                     .is_some_and(|stack| !stack.is_empty())
                             });

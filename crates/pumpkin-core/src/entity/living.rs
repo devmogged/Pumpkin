@@ -120,6 +120,8 @@ pub struct LivingEntity {
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
+    /// Non-owning visual overrides; never used for drops, persistence or attributes.
+    visual_equipment: std::sync::Mutex<FxHashMap<EquipmentSlot, ItemStack>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
     pub movement_input: AtomicCell<Vector3<f64>>,
     speed: AtomicCell<f32>,
@@ -520,6 +522,7 @@ impl LivingEntity {
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
+            visual_equipment: std::sync::Mutex::new(FxHashMap::default()),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
             equipment_slots: Arc::new(build_equipment_slots()),
             jumping: AtomicBool::new(false),
@@ -762,6 +765,69 @@ impl LivingEntity {
             }
         }
 
+        let visual = self
+            .visual_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let visible: Vec<_> = equipment
+            .iter()
+            .map(|(slot, stack)| (slot.clone(), visual.get(slot).unwrap_or(stack).clone()))
+            .collect();
+        drop(visual);
+        self.broadcast_equipment_visuals(&visible);
+    }
+
+    /// Set or clear a packet-only override. Logical inventory remains authoritative.
+    pub fn set_visual_equipment(&self, slot: EquipmentSlot, stack: Option<ItemStack>) {
+        let mut visual = self
+            .visual_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = match stack {
+            Some(stack) => {
+                if visual.get(&slot).is_some_and(|old| {
+                    old.item_count == stack.item_count && old.are_items_and_components_equal(&stack)
+                }) {
+                    return;
+                }
+                visual.insert(slot.clone(), stack.clone());
+                Some(stack)
+            }
+            None => {
+                if visual.remove(&slot).is_none() {
+                    return;
+                }
+                None
+            }
+        };
+        drop(visual);
+        let stack = changed.unwrap_or_else(|| {
+            self.entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&slot)
+        });
+        self.broadcast_equipment_visuals(&[(slot, stack)]);
+    }
+
+    /// Snapshot visible equipment for players that begin tracking this entity.
+    pub fn try_visible_equipment(
+        &self,
+    ) -> Option<std::collections::HashMap<EquipmentSlot, ItemStack>> {
+        let mut equipment = self.entity_equipment.try_lock().ok()?.equipment.clone();
+        let visual = self
+            .visual_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        equipment.extend(
+            visual
+                .iter()
+                .map(|(slot, stack)| (slot.clone(), stack.clone())),
+        );
+        Some(equipment)
+    }
+
+    fn broadcast_equipment_visuals(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
         let equipment_java: Vec<(i8, ItemStackSerializer)> = equipment
             .iter()
             .map(|(slot, stack)| {
@@ -817,8 +883,14 @@ impl LivingEntity {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let visual = self
+            .visual_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let slot_desc = |target: &EquipmentSlot| -> NetworkItemStackDescriptor {
             if let Some((_, stack)) = overrides.iter().rfind(|(slot, _)| slot == target) {
+                NetworkItemStackDescriptor::from(stack)
+            } else if let Some(stack) = visual.get(target) {
                 NetworkItemStackDescriptor::from(stack)
             } else {
                 let stack = equipment_guard.get(target);
