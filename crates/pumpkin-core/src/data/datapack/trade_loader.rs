@@ -4,7 +4,9 @@ use std::path::Path;
 
 use pumpkin_data::item::Item;
 use pumpkin_data::villager::{
-    VillagerTrade, VillagerTradeModifier, VillagerTradeSet, VillagerType,
+    TRADES_WANDERING_TRADER_BUYING, TRADES_WANDERING_TRADER_COMMON,
+    TRADES_WANDERING_TRADER_UNCOMMON, VillagerProfession, VillagerTrade, VillagerTradeModifier,
+    VillagerTradeSet, VillagerType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -167,7 +169,15 @@ const fn default_amount() -> f32 {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TradeTagDefinition {
+    #[serde(default)]
+    pub replace: bool,
     pub values: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TradeTag {
+    pub replace: bool,
+    pub values: Vec<String>,
 }
 
 #[must_use]
@@ -257,7 +267,7 @@ pub fn parse_trade_allowed_types(predicate: Option<&Value>) -> Vec<VillagerType>
 pub struct TradeRegistry {
     pub trades: HashMap<String, VillagerTradeDefinition>,
     pub trade_sets: HashMap<String, TradeSetDefinition>,
-    pub trade_tags: HashMap<String, Vec<String>>,
+    pub trade_tags: HashMap<String, TradeTag>,
 }
 
 impl TradeRegistry {
@@ -272,28 +282,20 @@ impl TradeRegistry {
     }
 
     pub fn resolve_trade_tag(&self, tag: &str, visited: &mut HashSet<String>) -> Vec<String> {
-        if !visited.insert(tag.to_string()) {
-            return Vec::new();
-        }
-
-        let full_tag = if tag.starts_with("minecraft:") {
+        let full_tag = if tag.contains(':') {
             tag.to_string()
         } else {
             format!("minecraft:{tag}")
         };
-        let stripped_tag = tag.strip_prefix("minecraft:").unwrap_or(tag);
-
-        let values = self
-            .trade_tags
-            .get(&full_tag)
-            .or_else(|| self.trade_tags.get(stripped_tag));
-
-        let Some(values) = values else {
+        if !visited.insert(full_tag.clone()) {
+            return Vec::new();
+        }
+        let Some(values) = self.trade_tags.get(&full_tag) else {
             return Vec::new();
         };
 
         let mut result = Vec::new();
-        for v in values {
+        for v in &values.values {
             if let Some(sub) = v.strip_prefix('#') {
                 for child in self.resolve_trade_tag(sub, visited) {
                     if !result.contains(&child) {
@@ -301,7 +303,7 @@ impl TradeRegistry {
                     }
                 }
             } else {
-                let full_v = if v.starts_with("minecraft:") {
+                let full_v = if v.contains(':') {
                     v.clone()
                 } else {
                     format!("minecraft:{v}")
@@ -316,17 +318,12 @@ impl TradeRegistry {
 
     #[must_use]
     pub fn resolve_trade_definition(&self, trade_id: &str) -> Option<DynamicVillagerTrade> {
-        let full_id = if trade_id.starts_with("minecraft:") {
+        let full_id = if trade_id.contains(':') {
             trade_id.to_string()
         } else {
             format!("minecraft:{trade_id}")
         };
-        let stripped_id = trade_id.strip_prefix("minecraft:").unwrap_or(trade_id);
-
-        let def = self
-            .trades
-            .get(&full_id)
-            .or_else(|| self.trades.get(stripped_id))?;
+        let def = self.trades.get(&full_id)?;
 
         let wants_key = def
             .wants
@@ -377,17 +374,12 @@ impl TradeRegistry {
 
     #[must_use]
     pub fn resolve_trade_set(&self, set_key: &str) -> Option<DynamicVillagerTradeSet> {
-        let full_key = if set_key.starts_with("minecraft:") {
+        let full_key = if set_key.contains(':') {
             set_key.to_string()
         } else {
             format!("minecraft:{set_key}")
         };
-        let stripped_key = set_key.strip_prefix("minecraft:").unwrap_or(set_key);
-
-        let set_def = self
-            .trade_sets
-            .get(&full_key)
-            .or_else(|| self.trade_sets.get(stripped_key))?;
+        let set_def = self.trade_sets.get(&full_key)?;
 
         let mut trade_ids = Vec::new();
         match &set_def.trades {
@@ -422,6 +414,25 @@ impl TradeRegistry {
         })
     }
 
+    // Generated vanilla pools are used when no datapack trade set overrides
+    // them. A tag-only datapack can append to (or replace) such a pool.
+    fn tagged_vanilla_pool(
+        &self,
+        key: &str,
+        mut base: DynamicVillagerTradeSet,
+    ) -> Option<DynamicVillagerTradeSet> {
+        let tag = self.trade_tags.get(key)?;
+        if tag.replace {
+            base.trades.clear();
+        }
+        for id in self.resolve_trade_tag(key, &mut HashSet::new()) {
+            if let Some(trade) = self.resolve_trade_definition(&id) {
+                base.trades.push(trade);
+            }
+        }
+        Some(base)
+    }
+
     #[must_use]
     pub fn get_villager_trade_set(
         &self,
@@ -441,7 +452,12 @@ impl TradeRegistry {
             }
         }
 
-        None
+        let profession = VillagerProfession::from_name(profession)?;
+        let base = DynamicVillagerTradeSet::from(profession.trade_set(level)?);
+        self.tagged_vanilla_pool(
+            &format!("minecraft:{}/level_{level}", profession.to_name()),
+            base,
+        )
     }
 
     #[must_use]
@@ -459,7 +475,19 @@ impl TradeRegistry {
             }
         }
 
-        None
+        let (trades, amount) = match tier {
+            "buying" => (TRADES_WANDERING_TRADER_BUYING, 2),
+            "uncommon" => (TRADES_WANDERING_TRADER_UNCOMMON, 2),
+            "common" => (TRADES_WANDERING_TRADER_COMMON, 5),
+            _ => return None,
+        };
+        self.tagged_vanilla_pool(
+            &format!("minecraft:wandering_trader/{tier}"),
+            DynamicVillagerTradeSet {
+                trades: trades.iter().map(DynamicVillagerTrade::from).collect(),
+                amount,
+            },
+        )
     }
 }
 
@@ -501,8 +529,7 @@ fn load_trades_recursive<S: std::hash::BuildHasher>(
             if let Ok(content) = fs::read_to_string(&path) {
                 match serde_json::from_str::<VillagerTradeDefinition>(&content) {
                     Ok(def) => {
-                        registry.insert(full_id, def.clone());
-                        registry.insert(stem_path, def);
+                        registry.insert(full_id, def);
                     }
                     Err(err) => {
                         warn!("Failed to parse villager trade {full_id}: {err}");
@@ -551,8 +578,7 @@ fn load_trade_sets_recursive<S: std::hash::BuildHasher>(
             if let Ok(content) = fs::read_to_string(&path) {
                 match serde_json::from_str::<TradeSetDefinition>(&content) {
                     Ok(def) => {
-                        registry.insert(full_id, def.clone());
-                        registry.insert(stem_path, def);
+                        registry.insert(full_id, def);
                     }
                     Err(err) => {
                         warn!("Failed to parse trade set {full_id}: {err}");
@@ -566,7 +592,7 @@ fn load_trade_sets_recursive<S: std::hash::BuildHasher>(
 pub fn load_trade_tags_from_dir<S: std::hash::BuildHasher>(
     namespace: &str,
     dir: &Path,
-    registry: &mut HashMap<String, Vec<String>, S>,
+    registry: &mut HashMap<String, TradeTag, S>,
 ) -> usize {
     let before = registry.len();
     load_trade_tags_recursive(namespace, dir, dir, registry);
@@ -577,7 +603,7 @@ fn load_trade_tags_recursive<S: std::hash::BuildHasher>(
     namespace: &str,
     base_dir: &Path,
     current_dir: &Path,
-    registry: &mut HashMap<String, Vec<String>, S>,
+    registry: &mut HashMap<String, TradeTag, S>,
 ) {
     let Ok(entries) = fs::read_dir(current_dir) else {
         return;
@@ -612,8 +638,16 @@ fn load_trade_tags_recursive<S: std::hash::BuildHasher>(
                         _ => None,
                     })
                     .collect::<Vec<_>>();
-                registry.insert(full_id, values.clone());
-                registry.insert(stem_path, values);
+                let tag = registry.entry(full_id).or_default();
+                if tag_file.replace {
+                    tag.replace = true;
+                    tag.values.clear();
+                }
+                for value in values {
+                    if !tag.values.contains(&value) {
+                        tag.values.push(value);
+                    }
+                }
             }
         }
     }
@@ -676,7 +710,10 @@ mod tests {
 
         reg.trade_tags.insert(
             "minecraft:armorer/level_1".to_string(),
-            vec!["minecraft:armorer/1/emerald_iron_leggings".to_string()],
+            TradeTag {
+                replace: false,
+                values: vec!["minecraft:armorer/1/emerald_iron_leggings".to_string()],
+            },
         );
 
         reg.trades.insert(
@@ -768,9 +805,9 @@ mod tests {
         let loaded_trades =
             load_trades_from_dir("custom", &temp_dir.join("villager_trade"), &mut reg.trades);
 
-        assert_eq!(loaded_sets, 2); // full and stem
-        assert_eq!(loaded_tags, 2);
-        assert_eq!(loaded_trades, 2);
+        assert_eq!(loaded_sets, 1);
+        assert_eq!(loaded_tags, 1);
+        assert_eq!(loaded_trades, 1);
 
         let resolved = reg.resolve_trade_set("custom:cleric/level_1").unwrap();
         assert_eq!(resolved.amount, 2);
@@ -780,6 +817,62 @@ mod tests {
         assert_eq!(resolved.trades[0].gives.item.id, Item::EMERALD.id);
 
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn tagged_vanilla_pools_keep_native_count_and_namespace() {
+        let mut reg = TradeRegistry::new();
+        let trade: VillagerTradeDefinition = serde_json::from_str(
+            r#"{"wants":{"id":"minecraft:emerald","count":1},"gives":{"id":"minecraft:paper"},"max_uses":7,"xp":0}"#,
+        ).unwrap();
+        reg.trades.insert("custom:paper".into(), trade);
+        reg.trade_tags.insert(
+            "custom:paper_offers".into(),
+            TradeTag {
+                replace: false,
+                values: vec!["custom:paper".into()],
+            },
+        );
+        for key in [
+            "minecraft:shepherd/level_1",
+            "minecraft:wandering_trader/common",
+        ] {
+            reg.trade_tags.insert(
+                key.into(),
+                TradeTag {
+                    replace: false,
+                    values: vec!["#custom:paper_offers".into(), "custom:paper".into()],
+                },
+            );
+        }
+        let base =
+            DynamicVillagerTradeSet::from(VillagerProfession::Shepherd.trade_set(1).unwrap());
+        let shepherd = reg.get_villager_trade_set("shepherd", 1).unwrap();
+        assert_eq!(shepherd.amount, base.amount);
+        assert_eq!(&shepherd.trades[..base.trades.len()], &base.trades);
+        assert_eq!(shepherd.trades.len(), base.trades.len() + 1);
+        assert_eq!(
+            shepherd.trades.last().unwrap().gives.item.id,
+            Item::PAPER.id
+        );
+        let wandering = reg.get_wandering_trader_trade_set("common").unwrap();
+        assert_eq!(wandering.amount, 5);
+        assert_eq!(
+            wandering.trades.len(),
+            TRADES_WANDERING_TRADER_COMMON.len() + 1
+        );
+        assert!(reg.resolve_trade_definition("paper").is_none());
+        reg.trade_tags
+            .get_mut("minecraft:shepherd/level_1")
+            .unwrap()
+            .replace = true;
+        assert_eq!(
+            reg.get_villager_trade_set("shepherd", 1)
+                .unwrap()
+                .trades
+                .len(),
+            1
+        );
     }
 
     #[test]
