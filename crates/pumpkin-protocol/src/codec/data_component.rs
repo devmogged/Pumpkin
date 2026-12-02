@@ -339,7 +339,6 @@ impl DataComponentCodec<Self> for CustomNameImpl {
         seq.write_slice(
             &self
                 .name
-                .clone()
                 .encode_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_2),
         )
     }
