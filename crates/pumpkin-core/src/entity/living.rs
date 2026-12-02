@@ -75,6 +75,23 @@ static ARMOR_WEAR_HOOK: std::sync::OnceLock<ArmorWearHook> = std::sync::OnceLock
 type EquipmentTickHook = fn(&dyn EntityBase);
 static EQUIPMENT_TICK_HOOK: std::sync::OnceLock<EquipmentTickHook> = std::sync::OnceLock::new();
 
+pub struct SourceDamageAdmission<'a> {
+    pub victim: &'a dyn EntityBase,
+    pub direct: Option<&'a dyn EntityBase>,
+    pub cause: Option<&'a dyn EntityBase>,
+    pub damage_type: DamageType,
+    pub amount: f32,
+    pub incoming: f32,
+    pub blocked: f32,
+    pub roll20: u32,
+}
+type SourceDamageHook = fn(SourceDamageAdmission<'_>);
+static SOURCE_DAMAGE_HOOK: std::sync::OnceLock<SourceDamageHook> = std::sync::OnceLock::new();
+
+pub fn install_source_damage_hook(hook: SourceDamageHook) -> bool {
+    SOURCE_DAMAGE_HOOK.set(hook).is_ok()
+}
+
 pub fn install_equipment_tick_hook(hook: EquipmentTickHook) -> bool {
     EQUIPMENT_TICK_HOOK.set(hook).is_ok()
 }
@@ -4637,6 +4654,18 @@ impl LivingEntity {
 
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
+        if let Some(hook) = SOURCE_DAMAGE_HOOK.get() {
+            hook(SourceDamageAdmission {
+                victim: caller,
+                direct: source,
+                cause,
+                damage_type,
+                amount: pre_block_amount,
+                incoming,
+                blocked: damage_blocked,
+                roll20: rand::rng().random_range(0..20),
+            });
+        }
         let (dmg_to_health, absorbed_damage) = match caller.get_mob() {
             Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, incoming),
             None => self.actually_hurt(caller, damage_type, source, cause, incoming),
