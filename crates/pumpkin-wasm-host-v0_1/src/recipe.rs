@@ -30,6 +30,7 @@ impl HostRecipeManager for PluginHostState {
 
         let owned_recipe = OwnedCraftingRecipe::Shaped {
             recipe_id: Some(id),
+            exclusions: Vec::new(),
             category,
             group: recipe.group,
             show_notification: recipe.show_notification.unwrap_or(true),
@@ -70,6 +71,7 @@ impl HostRecipeManager for PluginHostState {
 
         let owned_recipe = OwnedCraftingRecipe::Shapeless {
             recipe_id: Some(id),
+            exclusions: Vec::new(),
             category,
             group: recipe.group,
             ingredients: recipe

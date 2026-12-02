@@ -1008,6 +1008,7 @@ fn write_dynamic_crafting_entry(
                 crafting_table,
                 &crate::codec::recipe::OwnedCraftingRecipe::Shapeless {
                     recipe_id: None,
+                    exclusions: Vec::new(),
                     category: category.clone(),
                     group: None,
                     ingredients: vec![target.clone(), dye.clone()],
@@ -1104,6 +1105,7 @@ mod tests {
         let dynamic = |id: &str| {
             DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
                 recipe_id: Some(id.to_owned()),
+                exclusions: Vec::new(),
                 category: RecipeCategoryTypes::Misc,
                 group: None,
                 ingredients: vec![OwnedRecipeIngredient::Simple("minecraft:stick".to_owned())],

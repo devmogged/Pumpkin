@@ -602,12 +602,28 @@ const UP_CENTER_SOLID: u8 = 1 << 7;
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockState, BlockStateId};
+    use super::{BlockState, BlockStateId, PistonBehavior};
     use crate::{Block, BlockId};
     use pumpkin_util::math::position::BlockPos;
 
     fn assert_close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1.0e-6, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn extracted_immovable_blocks_prevent_piston_movement() {
+        assert_eq!(
+            Block::LODESTONE.default_state.piston_behavior,
+            PistonBehavior::Block
+        );
+        assert_eq!(
+            Block::OBSIDIAN.default_state.piston_behavior,
+            PistonBehavior::Block
+        );
+        assert_eq!(
+            Block::STONE.default_state.piston_behavior,
+            PistonBehavior::Normal
+        );
     }
 
     #[test]
