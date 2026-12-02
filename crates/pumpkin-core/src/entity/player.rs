@@ -6988,6 +6988,24 @@ impl Player {
         })
     }
 
+    /// Validate the exact point change before invoking a fallible second
+    /// participant. The callback must not reenter experience mutation or
+    /// wait for locks held by another experience writer.
+    pub fn compare_experience_balance_with(
+        &self,
+        expected: i32,
+        delta: i32,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        self.update_experience(|level, _, points| {
+            let next = experience::compare_balance(level, points, expected, delta)?;
+            commit().then_some(next)
+        })
+    }
+
     /// Sets the player's experience level directly.
     pub fn set_experience_level(&self, new_level: i32, keep_progress: bool) {
         self.update_experience(|level, progress, points| {
