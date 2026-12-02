@@ -2113,6 +2113,24 @@ impl Player {
         }
     }
 
+    /// Restore the hand after a rejected client prediction even when the server stack is unchanged.
+    pub(crate) fn resync_predicted_hand(&self, hand: Hand) {
+        let slot = match hand {
+            Hand::Right => 36 + usize::from(self.inventory.get_selected_slot()),
+            Hand::Left => 45,
+        };
+        let mut handler = self
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let behaviour = handler.get_behaviour_mut();
+        let stack = self.inventory.get_stack_in_hand(hand);
+        behaviour.previous_tracked_stacks[slot].set_received_stack(stack.clone());
+        if let Some(sync_handler) = &behaviour.sync_handler {
+            sync_handler.update_slot(behaviour, slot, &stack, behaviour.next_revision());
+        }
+    }
+
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
         self.try_send_slot_set_packet(&CSetPlayerInventory::new(
             (slot_index as i32).into(),
