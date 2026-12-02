@@ -108,18 +108,22 @@ impl PlayerSnapshot {
         }
     }
 
-    pub fn main(&self) -> &[ItemStack; PlayerInventory::MAIN_SIZE] {
+    #[must_use]
+    pub const fn main(&self) -> &[ItemStack; PlayerInventory::MAIN_SIZE] {
         &self.main
     }
 
-    pub fn equipment(&self) -> &EntityEquipment {
+    #[must_use]
+    pub const fn equipment(&self) -> &EntityEquipment {
         &self.equipment
     }
 
+    #[must_use]
     pub const fn selected(&self) -> u8 {
         self.selected
     }
 
+    #[must_use]
     pub fn same_state(&self, other: &Self) -> bool {
         self.selected == other.selected
             && same_stacks(&self.main, &other.main)
@@ -228,7 +232,8 @@ pub struct MenuSave<'a> {
 }
 
 impl<'a> MenuSave<'a> {
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         before_order: u64,
         order: u64,
         nbt: NbtCompound,
@@ -259,6 +264,7 @@ pub struct MenuTransfer<'a> {
 }
 
 impl MenuTransfer<'_> {
+    #[must_use]
     pub fn container_changed(&self) -> bool {
         !same_stacks(self.before_container, self.after_container)
     }
@@ -449,7 +455,7 @@ impl NativeMenu {
 
     /// Retain the cursor for the player's next screen, rather than detaching it
     /// into an unopened handler where ordinary saves cannot observe it.
-    pub fn preserve_cursor_for_reopen(&mut self) {
+    pub const fn preserve_cursor_for_reopen(&mut self) {
         self.preserve_cursor_on_close = true;
     }
 
@@ -663,6 +669,10 @@ impl ScreenHandler for NativeMenu {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the transaction and its lock and effect ordering together"
+    )]
     fn on_slot_click(
         &mut self,
         slot: i32,
