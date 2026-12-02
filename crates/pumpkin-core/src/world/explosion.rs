@@ -1130,6 +1130,45 @@ mod tests {
     use pumpkin_data::{Block, fluid::Fluid, particle::Particle, sound::Sound, tag};
     use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
+    #[tokio::test]
+    async fn immune_dropped_stack_skips_damage_and_knockback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{Entity, EntityBase, item::{ItemEntity, install_item_explosion_immunity}};
+        use pumpkin_data::entity::EntityType;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        assert!(install_item_explosion_immunity(|_, stack| {
+            stack.item == &Item::DIAMOND && stack.item_count == 13
+        }));
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let center = Vector3::new(0.0, 64.0, 0.0);
+        let pos = Vector3::new(1.0, 64.0, 0.0);
+        let spawn = |count| {
+            let entity = Arc::new(ItemEntity::new(
+                Entity::new(world.clone(), pos, &EntityType::ITEM),
+                ItemStack::new(count, &Item::DIAMOND),
+            ));
+            assert!(world.add_entity_silent(entity.clone()));
+            entity
+        };
+        let immune = spawn(13);
+        let normal = spawn(1);
+        let before = immune.get_entity().velocity.load();
+        let explosion = Explosion::new(4.0, center, BlockInteraction::Keep);
+        let chunks = super::ExplosionChunks::around(&world, center, 10.0);
+        explosion.damage_entities(&world, &chunks);
+        assert!(!immune.get_entity().removed.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(immune.get_entity().velocity.load(), before);
+        assert!(normal.get_entity().removed.load(std::sync::atomic::Ordering::Relaxed));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn tnt_minecart_rail_protection_covers_every_rail_type() {
         for rail in [
