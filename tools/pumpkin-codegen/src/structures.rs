@@ -305,19 +305,11 @@ pub fn build() -> TokenStream {
             Full,
         }
 
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub struct SpawnEntry {
-            pub entity_type: &'static str,
-            pub min_count: u32,
-            pub max_count: u32,
-            pub weight: u32,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug)]
         pub struct SpawnOverride {
-            pub category: &'static str,
+            pub category: &'static crate::entity::MobCategory,
             pub bounding_box: BoundingBoxType,
-            pub spawns: &'static [SpawnEntry],
+            pub spawns: &'static [crate::biome::Spawner],
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]

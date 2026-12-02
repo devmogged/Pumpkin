@@ -137,19 +137,56 @@ pub struct SpawnOverrideStruct {
     pub spawns: Vec<SpawnEntryStruct>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone)]
 pub struct SpawnEntryStruct {
-    #[serde(rename = "type")]
     pub entity_type: String,
-    #[serde(default = "default_spawn_count", rename = "minCount")]
-    pub min_count: u32,
-    #[serde(default = "default_spawn_count", rename = "maxCount")]
-    pub max_count: u32,
-    pub weight: u32,
+    pub min_count: i32,
+    pub max_count: i32,
+    pub weight: i32,
 }
 
-const fn default_spawn_count() -> u32 {
-    1
+impl<'de> Deserialize<'de> for SpawnEntryStruct {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(rename = "type")]
+            entity_type: String,
+            #[serde(default, alias = "minCount")]
+            min_count: Option<i32>,
+            #[serde(default, alias = "maxCount")]
+            max_count: Option<i32>,
+            #[serde(default)]
+            count: Option<serde_json::Value>,
+            weight: i32,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        let (min_count, max_count) = match raw.count {
+            Some(serde_json::Value::Number(n)) => {
+                let value = n.as_i64().unwrap_or(1) as i32;
+                (value, value)
+            }
+            Some(serde_json::Value::Object(object)) => {
+                let min = object
+                    .get("min_inclusive")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(1) as i32;
+                let max = object
+                    .get("max_inclusive")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(i64::from(min)) as i32;
+                (min, max)
+            }
+            _ => (raw.min_count.unwrap_or(1), raw.max_count.unwrap_or(1)),
+        };
+
+        Ok(Self {
+            entity_type: raw.entity_type,
+            min_count,
+            max_count,
+            weight: raw.weight,
+        })
+    }
 }
 
 /// Deserialized structure entry specifying its valid biomes and generation step.
@@ -217,7 +254,7 @@ pub use tokens::structure_key_to_token;
 )]
 mod tokens {
     use proc_macro2::TokenStream;
-    use quote::{ToTokens, quote};
+    use quote::{ToTokens, format_ident, quote};
 
     use super::{
         HolderSetJson, PoolAliasBindingStruct, StructurePlacementStruct,
@@ -461,6 +498,7 @@ mod tokens {
                 .spawn_overrides
                 .iter()
                 .map(|(category, so)| {
+                    let category_ident = format_ident!("{}", category.to_uppercase());
                     let bbox = match so.bounding_box.as_str() {
                         "piece" => quote!(BoundingBoxType::Piece),
                         _ => quote!(BoundingBoxType::Full),
@@ -473,8 +511,8 @@ mod tokens {
                             let min = entry.min_count;
                             let max = entry.max_count;
                             let weight = entry.weight;
-                            quote!(SpawnEntry {
-                                entity_type: #et,
+                            quote!(crate::biome::Spawner {
+                                r#type: #et,
                                 min_count: #min,
                                 max_count: #max,
                                 weight: #weight,
@@ -482,7 +520,7 @@ mod tokens {
                         })
                         .collect();
                     quote!(SpawnOverride {
-                        category: #category,
+                        category: &crate::entity::MobCategory::#category_ident,
                         bounding_box: #bbox,
                         spawns: &[#(#spawns),*],
                     })
@@ -829,11 +867,10 @@ mod runtime {
     use pumpkin_data::structures::{
         BoundingBoxType, ConcentricRingsStructurePlacement, ExclusionZone,
         FrequencyReductionMethod, GenerationStep, HeightProvider, MaxDistance, PoolAliasBinding,
-        RandomSpreadStructurePlacement, SpawnEntry, SpawnOverride, SpreadType, Structure,
-        StructureKeys, StructurePlacement, StructurePlacementType, StructureSet, StructureType,
-        TerrainAdaptation, TrapezoidHeightProvider, UniformHeightProvider,
-        VeryBiasedToBottomHeightProvider, WeightedEntry, WeightedPoolAliasGroup,
-        WeightedPoolAliasTarget,
+        RandomSpreadStructurePlacement, SpawnOverride, SpreadType, Structure, StructureKeys,
+        StructurePlacement, StructurePlacementType, StructureSet, StructureType, TerrainAdaptation,
+        TrapezoidHeightProvider, UniformHeightProvider, VeryBiasedToBottomHeightProvider,
+        WeightedEntry, WeightedPoolAliasGroup, WeightedPoolAliasTarget,
     };
     use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, RelativeToSeaLevel, YOffset};
     use serde_json::Value;
@@ -1023,9 +1060,24 @@ mod runtime {
         }
     }
 
-    fn spawn_override(category: String, spawn: super::SpawnOverrideStruct) -> SpawnOverride {
-        SpawnOverride {
-            category: leak(category),
+    fn spawn_override(
+        category: String,
+        spawn: super::SpawnOverrideStruct,
+    ) -> Option<SpawnOverride> {
+        use pumpkin_data::entity::MobCategory;
+        let category = match category.as_str() {
+            "monster" => &MobCategory::MONSTER,
+            "creature" => &MobCategory::CREATURE,
+            "ambient" => &MobCategory::AMBIENT,
+            "axolotls" => &MobCategory::AXOLOTLS,
+            "underground_water_creature" => &MobCategory::UNDERGROUND_WATER_CREATURE,
+            "water_creature" => &MobCategory::WATER_CREATURE,
+            "water_ambient" => &MobCategory::WATER_AMBIENT,
+            "misc" => &MobCategory::MISC,
+            _ => return None,
+        };
+        Some(SpawnOverride {
+            category,
             bounding_box: if spawn.bounding_box == "piece" {
                 BoundingBoxType::Piece
             } else {
@@ -1035,15 +1087,15 @@ mod runtime {
                 spawn
                     .spawns
                     .into_iter()
-                    .map(|entry| SpawnEntry {
-                        entity_type: leak(entry.entity_type),
+                    .map(|entry| pumpkin_data::biome::Spawner {
+                        r#type: leak(entry.entity_type),
                         min_count: entry.min_count,
                         max_count: entry.max_count,
                         weight: entry.weight,
                     })
                     .collect(),
             ),
-        }
+        })
     }
 
     impl StructureStruct {
@@ -1078,7 +1130,7 @@ mod runtime {
                 spawn_overrides: leak_slice(
                     self.spawn_overrides
                         .into_iter()
-                        .map(|(category, spawn)| spawn_override(category, spawn))
+                        .filter_map(|(category, spawn)| spawn_override(category, spawn))
                         .collect(),
                 ),
                 is_beached: self.is_beached,
