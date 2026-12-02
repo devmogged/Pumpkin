@@ -81,6 +81,18 @@ pub trait ItemBehaviour: Send + Sync {
         false
     }
 
+    /// Offer a vanilla right-click-in-air before native item behavior.
+    fn use_vanilla_item(
+        &self,
+        _item: &Item,
+        _player: &Player,
+        _yaw: f32,
+        _pitch: f32,
+        _hand: Hand,
+    ) -> bool {
+        false
+    }
+
     /// Offer a content item's click before the block's interaction. Pass continues normal dispatch.
     fn pre_use_on_block(
         &self,

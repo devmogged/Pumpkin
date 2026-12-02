@@ -77,6 +77,14 @@ impl ItemRegistry {
             return;
         }
 
+        if item.id < Item::VANILLA_COUNT
+            && CONTENT_BEHAVIOUR
+                .get()
+                .is_some_and(|handler| handler.use_vanilla_item(item, player, yaw, pitch, hand))
+        {
+            return;
+        }
+
         if let Some(pumpkin_item) = self.get_pumpkin_item(item.id) {
             prepare_default();
             pumpkin_item.normal_use_with_hand(item, player, yaw, pitch, hand);
