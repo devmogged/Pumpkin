@@ -120,6 +120,58 @@ impl ServerPlayerData {
         ))
     }
 
+    /// Keep the current cursor and save lineage stable during an external
+    /// inventory transaction. Call before acquiring any inventory or entity
+    /// participant locks; the operation must compare the complete inventory
+    /// against the snapshot again under its own inventory locks.
+    pub fn with_transfer_save<T>(
+        &self,
+        player: &Player,
+        operation: impl FnOnce(&MenuSave<'_>) -> Option<T>,
+    ) -> Option<T> {
+        self.with_transfer_cursor(player, |save, _, _| operation(save))
+    }
+
+    /// As with_transfer_save, additionally permit publishing the journaled
+    /// cursor under its existing lock. Synchronize only after publication.
+    pub fn with_transfer_cursor<T>(
+        &self,
+        player: &Player,
+        operation: impl FnOnce(
+            &MenuSave<'_>,
+            &mut ItemStack,
+            &pumpkin_inventory::player::player_inventory::SelectionGuard<'_>,
+        ) -> Option<T>,
+    ) -> Option<T> {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+            return None;
+        }
+        let _transition = player.menu_cursor_transition.try_lock().ok()?;
+        let screen = player.current_screen_handler.try_lock().ok()?.clone();
+        let mut screen = screen.try_lock().ok()?;
+        let gate = player.menu_save_lock.try_lock().ok()?;
+        let cursor_lock = screen.get_behaviour().cursor_stack.clone();
+        let mut cursor = cursor_lock.try_lock().ok()?;
+        let selection = player.inventory().try_selection_gate()?;
+        let (before_order, nbt) = self.snapshot(player, &cursor);
+        let save = MenuSave::new(
+            before_order,
+            self.storage.reserve_snapshot(),
+            nbt,
+            player.menu_checkpoint.load(),
+            gate,
+        );
+        let before_cursor = cursor.clone();
+        let result = operation(&save, &mut cursor, &selection);
+        let cursor_changed =
+            !(before_cursor.is_empty() && cursor.is_empty()) && !before_cursor.are_equal(&cursor);
+        drop(cursor);
+        if result.is_some() && cursor_changed {
+            screen.send_content_updates();
+        }
+        result
+    }
+
     pub fn save_menu_snapshot(
         &self,
         uuid: &uuid::Uuid,

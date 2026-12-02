@@ -2129,6 +2129,17 @@ impl Player {
         }
     }
 
+    /// Notify the client of a hotbar selection already published by a transfer.
+    pub fn sync_transfer_selection(&self) {
+        self.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
+            self.inventory.get_selected_slot() as i8,
+        ));
+        self.living_entity.send_equipment_changes(&[(
+            EquipmentSlot::MAIN_HAND,
+            self.inventory.get_stack_in_hand(Hand::Right),
+        )]);
+    }
+
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
         self.damage_item_stack_internal(stack, amount, true)
@@ -6974,6 +6985,24 @@ impl Player {
         }
         self.update_experience(|level, _, points| {
             experience::compare_balance(level, points, expected, delta)
+        })
+    }
+
+    /// Validate the exact point change before invoking a fallible second
+    /// participant. The callback must not reenter experience mutation or
+    /// wait for locks held by another experience writer.
+    pub fn compare_experience_balance_with(
+        &self,
+        expected: i32,
+        delta: i32,
+        commit: impl FnOnce() -> bool,
+    ) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        self.update_experience(|level, _, points| {
+            let next = experience::compare_balance(level, points, expected, delta)?;
+            commit().then_some(next)
         })
     }
 
