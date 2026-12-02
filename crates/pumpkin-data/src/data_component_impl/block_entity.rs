@@ -110,8 +110,21 @@ pub struct ContainerImpl {
     pub items: Vec<(u8, crate::item_stack::ItemStack)>,
 }
 impl PartialEq for ContainerImpl {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        // Compare saved contents, including counts and every persistent patch.
+        // The slot index is part of the value; serialization order is not.
+        if self.items.len() != other.items.len() {
+            return false;
+        }
+        let mut left: Vec<_> = self.items.iter().collect();
+        let mut right: Vec<_> = other.items.iter().collect();
+        left.sort_by_key(|entry| entry.0);
+        right.sort_by_key(|entry| entry.0);
+        left.into_iter()
+            .zip(right)
+            .all(|((slot, stack), (other_slot, other_stack))| {
+                slot == other_slot && stack.to_nbt() == other_stack.to_nbt()
+            })
     }
 }
 impl Eq for ContainerImpl {}
@@ -153,6 +166,45 @@ impl DataComponentImpl for ContainerImpl {
         NbtTag::List(list)
     }
     default_impl!(Container);
+}
+
+#[cfg(test)]
+mod container_tests {
+    use super::*;
+    use crate::{item::Item, item_stack::ItemStack};
+
+    #[test]
+    fn container_equality_includes_slots_counts_and_saved_components() {
+        let stone = ItemStack::new(2, &Item::STONE);
+        let dirt = ItemStack::new(1, &Item::DIRT);
+        let a = ContainerImpl {
+            items: vec![(0, stone.clone()), (1, dirt.clone())],
+        };
+        let b = ContainerImpl {
+            items: vec![(1, dirt.clone()), (0, stone.clone())],
+        };
+        assert_eq!(a, a.clone());
+        assert_eq!(a, b);
+        assert_eq!(a, ContainerImpl::read_data(&a.write_data()).unwrap());
+        assert_ne!(
+            a,
+            ContainerImpl {
+                items: vec![(0, stone.clone()), (2, dirt.clone())]
+            }
+        );
+        assert_ne!(
+            a,
+            ContainerImpl {
+                items: vec![(0, ItemStack::new(1, &Item::STONE)), (1, dirt)]
+            }
+        );
+        assert_ne!(
+            a,
+            ContainerImpl {
+                items: vec![(0, stone)]
+            }
+        );
+    }
 }
 
 use std::borrow::Cow;
