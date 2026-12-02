@@ -566,14 +566,7 @@ pub(crate) fn resync_denied_block_action(
 ) {
     if let crate::net::ClientPlatform::Java(client) = player.client.as_ref() {
         client.sync_block_state_to_client(world, position);
-        let inventory = player.inventory();
-        let slot = match hand {
-            pumpkin_util::Hand::Right => usize::from(inventory.get_selected_slot()),
-            pumpkin_util::Hand::Left => {
-                pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT
-            }
-        };
-        player.sync_hand_slot(slot, inventory.get_stack_in_hand(hand));
+        player.resync_predicted_hand(hand);
     }
 }
 
