@@ -45,6 +45,32 @@ pub fn install_loot_append_table_hook(hook: LootAppendTableHook) -> bool {
     LOOT_APPEND_TABLES.set(hook).is_ok()
 }
 
+type PoolEntries = std::collections::HashMap<String, Vec<(u32, DynamicLootEntry)>>;
+static LOOT_POOL_ENTRIES: std::sync::OnceLock<std::sync::RwLock<PoolEntries>> =
+    std::sync::OnceLock::new();
+
+/// Append an entry to an existing zero-based pool of a named loot table.
+pub fn register_loot_pool_entry(key: String, pool: u32, entry: DynamicLootEntry) {
+    LOOT_POOL_ENTRIES
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_default()
+        .push((pool, entry));
+}
+
+fn loot_pool_entries(key: &str) -> Vec<(u32, DynamicLootEntry)> {
+    LOOT_POOL_ENTRIES.get().map_or_else(Vec::new, |entries| {
+        entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
     pub world: Option<&'a World>,

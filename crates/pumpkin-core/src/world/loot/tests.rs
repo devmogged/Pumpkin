@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn weighted_entries_compete_in_the_active_pool() {
+    let key = "test:weighted_entries";
+    let entries = parse_loot_table(r#"{"pools":[{"entries":[{"type":"minecraft:item","name":"minecraft:diamond","weight":5,"quality":1,"functions":[{"function":"minecraft:set_count","count":{"type":"minecraft:uniform","min":2,"max":4}}]},{"type":"minecraft:item","name":"minecraft:gold_ingot","weight":0,"quality":2},{"type":"minecraft:item","name":"minecraft:emerald","weight":-2,"quality":1}]}]}"#).unwrap();
+    let additions = &entries.pools[0].entries;
+    for entry in additions {
+        register_loot_pool_entry(key.into(), 0, entry.clone());
+    }
+    let summarize = |drops: Vec<ItemStack>| {
+        drops
+            .into_iter()
+            .map(|s| (s.item.id, s.item_count))
+            .collect::<Vec<_>>()
+    };
+    // The same registration also applies to a datapack replacement of the table.
+    for base in [
+        parse_loot_table(r#"{"pools":[{"rolls":3,"entries":[{"type":"minecraft:item","name":"minecraft:stone","weight":4}]},{"entries":[{"type":"minecraft:item","name":"minecraft:dirt"}]}]}"#).unwrap(),
+        parse_loot_table(r#"{"pools":[{"rolls":2,"entries":[{"type":"minecraft:item","name":"minecraft:iron_ingot","weight":8}]}]}"#).unwrap(),
+    ] {
+        let mut merged = base.clone();
+        merged.pools[0].entries.extend_from_slice(additions);
+        let handle = LootTableHandle::from(std::sync::Arc::new(base)).named(key.into());
+        for luck in [-6.0, 0.0, 3.0] {
+            let params = LootContextParameters { luck, ..Default::default() };
+            for seed in 1..32 {
+                assert_eq!(
+                    summarize(handle.generate_loot_with_context(seed, &params)),
+                    summarize(generate_dynamic_loot_with_context(&merged, seed, &params)),
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn appended_native_table_preserves_seeded_pool_and_parent_modifier_mode() {
     fn additions(key: &str, _: &LootContextParameters<'_>) -> Vec<LootAppendTable> {
         let inherit_modifiers = match key {
