@@ -567,7 +567,7 @@ pub struct BlockEvent {
     pub data: u8,
 }
 
-type BlockLootTransform =
+pub type BlockLootTransform =
     fn(&World, BlockPos, BlockStateId, Option<&NbtCompound>, Vec<ItemStack>) -> Vec<ItemStack>;
 
 static BLOCK_LOOT_TRANSFORM: OnceLock<BlockLootTransform> = OnceLock::new();
@@ -587,11 +587,11 @@ impl BlockLootPreimage {
         if BLOCK_LOOT_TRANSFORM.get().is_none() || !state.is_vanilla() {
             return None;
         }
-        let entity = world.get_block_entity(pos).map(|entity| {
-            let mut saved = NbtCompound::new();
-            entity.write_internal(&mut saved);
-            saved
-        });
+        let entity = if state.to_state().block_entity_type == u16::MAX {
+            None
+        } else {
+            world.get_block_entity_nbt(pos)
+        };
         Some(Self { state, entity })
     }
 }
