@@ -3102,6 +3102,7 @@ dependencies = [
  "pumpkin-world",
  "rand 0.10.3",
  "rayon",
+ "regex",
  "reqwest",
  "rsa",
  "rustc-hash",

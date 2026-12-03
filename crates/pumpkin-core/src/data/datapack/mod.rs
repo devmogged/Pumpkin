@@ -17,7 +17,7 @@ pub mod test_loader;
 pub mod trade_loader;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -320,6 +320,7 @@ impl DatapackManager {
             HashMap::new();
 
         let mut acc = PackContentAccumulators {
+            filters: Vec::new(),
             recipes: &mut all_recipes,
             functions: &mut all_functions,
             function_tags: &mut all_function_tags,
@@ -345,11 +346,15 @@ impl DatapackManager {
             &mut acc,
             &mut loaded_packs_vec,
         );
+        let blocked_vanilla_recipes = blocked_generated_recipes(&acc.filters);
         let additions = loot_modifier_loader::load(&loaded_packs_vec);
 
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
-        recipe_manager.set_recipes(resolve_recipe_overrides(all_recipes));
+        recipe_manager.set_datapack_recipes(
+            resolve_recipe_overrides(all_recipes),
+            blocked_vanilla_recipes,
+        );
         *self
             .loaded_packs
             .write()
@@ -1949,6 +1954,7 @@ fn build_damage_type_registry(
 }
 
 struct PackContentAccumulators<'a> {
+    filters: Vec<ResourceFilter>,
     recipes: &'a mut Vec<DynamicRecipe>,
     functions: &'a mut HashMap<String, Vec<String>>,
     function_tags: &'a mut HashMap<String, Vec<String>>,
@@ -2154,6 +2160,16 @@ fn load_pack_contents(
     pack_path: &Path,
     acc: &mut PackContentAccumulators<'_>,
 ) -> PackContentCounts {
+    let filters = read_resource_filters(pack_path);
+    if !filters.is_empty() {
+        // Only the resources contributed by earlier packs are visible here.
+        acc.recipes.retain(|recipe| {
+            recipe
+                .recipe_id()
+                .is_none_or(|id| !filters.iter().any(|filter| filter.matches_recipe(id)))
+        });
+        acc.filters.extend(filters);
+    }
     let data_dir = pack_path.join("data");
     let mut counts = PackContentCounts::default();
 
@@ -2782,6 +2798,99 @@ fn mcmeta_features(pack_path: &Path) -> Result<Vec<&'static str>, PackMetaError>
     } else {
         Err(PackMetaError::UnknownFeatures(unknown))
     }
+}
+
+struct ResourceFilter {
+    namespace: Option<regex::Regex>,
+    path: Option<regex::Regex>,
+}
+
+impl ResourceFilter {
+    fn matches(&self, namespace: &str, path: &str) -> bool {
+        self.namespace
+            .as_ref()
+            .is_none_or(|pattern| pattern.is_match(namespace))
+            && self
+                .path
+                .as_ref()
+                .is_none_or(|pattern| pattern.is_match(path))
+    }
+
+    fn matches_recipe(&self, id: &str) -> bool {
+        let (namespace, name) = id.split_once(':').unwrap_or(("minecraft", id));
+        self.matches(namespace, &format!("recipe/{name}.json"))
+    }
+}
+
+fn read_resource_filters(pack_path: &Path) -> Vec<ResourceFilter> {
+    #[derive(serde::Deserialize)]
+    struct Pattern {
+        namespace: Option<String>,
+        path: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Filter {
+        block: Vec<Pattern>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        filter: Option<Filter>,
+    }
+
+    let Ok(content) = read_json_file(pack_path.join("pack.mcmeta")) else {
+        return Vec::new();
+    };
+    let filters = (|| {
+        let metadata: Metadata = serde_json::from_str(&content).map_err(|err| err.to_string())?;
+        metadata
+            .filter
+            .into_iter()
+            .flat_map(|filter| filter.block)
+            .map(|pattern| {
+                let compile = |value: Option<String>| {
+                    value
+                        .map(|value| regex::Regex::new(&value))
+                        .transpose()
+                        .map_err(|err| err.to_string())
+                };
+                Ok(ResourceFilter {
+                    namespace: compile(pattern.namespace)?,
+                    path: compile(pattern.path)?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()
+    })();
+    match filters {
+        Ok(filters) => filters,
+        Err(error) => {
+            warn!(
+                "Invalid resource filter in '{}': {error}",
+                pack_path.display()
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn blocked_generated_recipes(filters: &[ResourceFilter]) -> HashSet<&'static str> {
+    use pumpkin_data::recipes::{
+        CRAFTING_RECIPE_IDS, CookingRecipeType, RECIPES_COOKING, RECIPES_STONECUTTING,
+    };
+    if filters.is_empty() {
+        return HashSet::new();
+    }
+    CRAFTING_RECIPE_IDS
+        .iter()
+        .copied()
+        .chain(RECIPES_COOKING.iter().map(|recipe| match recipe {
+            CookingRecipeType::Blasting(recipe)
+            | CookingRecipeType::Smelting(recipe)
+            | CookingRecipeType::Smoking(recipe)
+            | CookingRecipeType::CampfireCooking(recipe) => recipe.recipe_id,
+        }))
+        .chain(RECIPES_STONECUTTING.iter().map(|recipe| recipe.recipe_id))
+        .filter(|id| filters.iter().any(|filter| filter.matches_recipe(id)))
+        .collect()
 }
 
 fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
@@ -3506,6 +3615,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn enabled_packs_load_in_saved_order() {
         let world = tempfile::tempdir().unwrap();
         let datapacks = world.path().join("datapacks");
@@ -3537,6 +3647,30 @@ mod tests {
             .unwrap();
         }
 
+        let recipe = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:torch","count":1}}"#;
+        for (pack, names) in [
+            ("b", &["hide", "keep", "own", "higher", "only"][..]),
+            ("filter", &["own"][..]),
+            ("a", &["higher"][..]),
+        ] {
+            let dir = datapacks.join(pack);
+            let recipes = dir.join("data/test/recipe");
+            std::fs::create_dir_all(&recipes).unwrap();
+            for name in names {
+                std::fs::write(recipes.join(format!("{name}.json")), recipe).unwrap();
+            }
+        }
+        std::fs::create_dir_all(datapacks.join("filter-only")).unwrap();
+        std::fs::write(
+            datapacks.join("filter-only/pack.mcmeta"),
+            r#"{"pack":{"description":""},"filter":{"block":[{"path":"recipe/only"}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            datapacks.join("filter/pack.mcmeta"),
+            r#"{"pack":{"description":""},"filter":{"block":[{"namespace":"^test$","path":"^recipe/(hide|own|higher)\\.json$"},{"namespace":"^minecraft$","path":"^recipe/bookshelf\\.json$"}]}}"#,
+        ).unwrap();
+
         let mut recipes = Vec::new();
         let mut functions = std::collections::HashMap::new();
         let mut function_tags = std::collections::HashMap::new();
@@ -3554,6 +3688,7 @@ mod tests {
         let mut slot_sources = std::collections::HashMap::new();
         let mut tags = std::collections::HashMap::new();
         let mut acc = super::PackContentAccumulators {
+            filters: Vec::new(),
             recipes: &mut recipes,
             functions: &mut functions,
             function_tags: &mut function_tags,
@@ -3572,11 +3707,25 @@ mod tests {
             tags: &mut tags,
         };
         let mut loaded = Vec::new();
-        let enabled = ["file/b".to_owned(), "file/a".to_owned()];
+        let enabled = [
+            "file/b".to_owned(),
+            "file/filter-only".to_owned(),
+            "file/filter".to_owned(),
+            "file/a".to_owned(),
+        ];
         super::load_enabled_packs(&datapacks, &enabled, &mut acc, &mut loaded);
 
+        let blocked = super::blocked_generated_recipes(&acc.filters);
+        assert!(blocked.contains("minecraft:bookshelf"));
+        assert!(!blocked.contains("minecraft:lectern"));
+        let mut ids: Vec<_> = recipes
+            .iter()
+            .filter_map(pumpkin_protocol::codec::recipe::DynamicRecipe::recipe_id)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["test:higher", "test:keep", "test:own"]);
         let ids: Vec<&str> = loaded.iter().map(|pack| pack.id.as_str()).collect();
-        assert_eq!(ids, ["file/b", "file/a"]);
+        assert_eq!(ids, ["file/b", "file/filter-only", "file/filter", "file/a"]);
         assert_eq!(functions["test:f"], ["say a"]);
         assert_eq!(
             dimensions["minecraft:overworld"]["generator"]["settings"]["features"].as_bool(),
@@ -3616,6 +3765,7 @@ mod tests {
         let mut tags = std::collections::HashMap::new();
 
         let mut acc = super::PackContentAccumulators {
+            filters: Vec::new(),
             recipes: &mut recipes,
             functions: &mut functions,
             function_tags: &mut function_tags,
@@ -3701,6 +3851,7 @@ mod tests {
             let mut tags = std::collections::HashMap::new();
 
             let mut acc = super::PackContentAccumulators {
+                filters: Vec::new(),
                 recipes: &mut recipes,
                 functions: &mut functions,
                 function_tags: &mut function_tags,

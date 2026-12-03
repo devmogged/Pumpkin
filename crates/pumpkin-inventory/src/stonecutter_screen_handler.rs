@@ -57,8 +57,13 @@ pub fn get_stonecutter_recipes(
     }
     let item = input.item;
     let mut results = Vec::new();
+    let blocked = provider.and_then(RecipeProvider::blocked_vanilla_recipes);
     for r in RECIPES_STONECUTTING {
-        if r.ingredient.match_item(item) {
+        if blocked
+            .as_ref()
+            .is_none_or(|ids| !ids.contains(r.recipe_id))
+            && r.ingredient.match_item(item)
+        {
             results.push(StonecutterRecipeChoice {
                 result_id: r.result.id.to_string(),
                 count: r.result.count,

@@ -96,7 +96,9 @@ impl CommandExecutor for RecipeGiveExecutor {
         }
 
         let recipe_count = matching_recipes.len();
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
+        let blocked = server.recipe_manager.blocked_vanilla_recipes();
+        let packet =
+            CRecipeBookAdd::new(false, &matching_recipes).with_blocked_vanilla(blocked.as_deref());
         for player in &targets {
             player.try_send_client_packet(&packet);
         }

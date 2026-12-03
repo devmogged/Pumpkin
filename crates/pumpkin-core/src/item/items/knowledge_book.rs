@@ -100,7 +100,9 @@ impl ItemBehaviour for KnowledgeBookItem {
             }
         }
 
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
+        let blocked = server.recipe_manager.blocked_vanilla_recipes();
+        let packet =
+            CRecipeBookAdd::new(false, &matching_recipes).with_blocked_vanilla(blocked.as_deref());
         player.try_send_client_packet(&packet);
         player.increment_stat(
             StatisticCategory::Used,

@@ -8,7 +8,10 @@ use pumpkin_data::recipes::{
 use pumpkin_macros::java_packet;
 use pumpkin_util::version::JavaMinecraftVersion;
 use std::borrow::Cow;
-use std::{collections::HashMap, io::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+};
 
 use crate::codec::item_stack_seralizer::ItemStackTemplateSerializer;
 use crate::{ClientPacket, VarInt, WritingError, ser::NetworkWriteExt};
@@ -59,12 +62,46 @@ impl<'a> CRecipeBookAdd<'a> {
             dynamic_recipes,
         }
     }
+
+    #[must_use]
+    pub const fn with_blocked_vanilla(
+        self,
+        blocked: Option<&'a HashSet<&'static str>>,
+    ) -> FilteredRecipeBookAdd<'a> {
+        FilteredRecipeBookAdd {
+            packet: self,
+            blocked,
+        }
+    }
+}
+
+pub struct FilteredRecipeBookAdd<'a> {
+    packet: CRecipeBookAdd<'a>,
+    blocked: Option<&'a HashSet<&'static str>>,
+}
+
+impl crate::MultiVersionJavaPacket for FilteredRecipeBookAdd<'_> {
+    fn to_id(version: JavaMinecraftVersion) -> i32 {
+        <CRecipeBookAdd<'_> as crate::MultiVersionJavaPacket>::to_id(version)
+    }
+}
+
+impl ClientPacket for FilteredRecipeBookAdd<'_> {
+    fn write_packet_data(
+        &self,
+        write: impl Write,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        self.packet
+            .write_selected(write, *version, None, self.blocked)
+    }
 }
 
 /// Adds only the requested recipe displays, retaining their registry-wide display and group IDs.
 pub struct CRecipeBookUnlock<'a> {
     pub dynamic_recipes: &'a [DynamicRecipe],
     pub recipe_ids: &'a [&'a str],
+    pub blocked_vanilla: Option<&'a HashSet<&'static str>>,
 }
 
 impl crate::MultiVersionJavaPacket for CRecipeBookUnlock<'_> {
@@ -83,6 +120,7 @@ impl ClientPacket for CRecipeBookUnlock<'_> {
             write,
             *version,
             Some(self.recipe_ids),
+            self.blocked_vanilla,
         )
     }
 }
@@ -538,7 +576,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         write: impl Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        self.write_selected(write, *version, None)
+        self.write_selected(write, *version, None, None)
     }
 }
 
@@ -549,8 +587,12 @@ impl CRecipeBookAdd<'_> {
         write: impl Write,
         version: JavaMinecraftVersion,
         selection: Option<&[&str]>,
+        blocked: Option<&HashSet<&'static str>>,
     ) -> Result<(), WritingError> {
         let mut write = write;
+        let vanilla_selected = |id: &str| {
+            blocked.is_none_or(|ids| !ids.contains(id)) && recipe_selected(selection, Some(id))
+        };
 
         // Station items (these IDs are stable across all versions we support)
         let crafting_table = Item::from_registry_key("crafting_table")
@@ -568,13 +610,11 @@ impl CRecipeBookAdd<'_> {
         let crafting_count: usize = RECIPES_CRAFTING
             .iter()
             .zip(CRAFTING_RECIPE_IDS)
-            .filter(|(recipe, id)| {
-                crafting_displayable(recipe) && recipe_selected(selection, Some(id))
-            })
+            .filter(|(recipe, id)| crafting_displayable(recipe) && vanilla_selected(id))
             .count();
         let cooking_count = RECIPES_COOKING
             .iter()
-            .filter(|recipe| recipe_selected(selection, Some(cooking_recipe_id(recipe))))
+            .filter(|recipe| vanilla_selected(cooking_recipe_id(recipe)))
             .count();
         let dynamic_count = self
             .dynamic_recipes
@@ -613,7 +653,7 @@ impl CRecipeBookAdd<'_> {
             if !crafting_displayable(recipe) {
                 continue;
             }
-            if !recipe_selected(selection, Some(id)) {
+            if !vanilla_selected(id) {
                 display_id += 1;
                 continue;
             }
@@ -663,7 +703,7 @@ impl CRecipeBookAdd<'_> {
                 &mut next_group_id,
                 group.map(Cow::Borrowed),
             );
-            if !recipe_selected(selection, Some(cooking_recipe_id(recipe))) {
+            if !vanilla_selected(cooking_recipe_id(recipe)) {
                 display_id += 1;
                 continue;
             }
@@ -1119,6 +1159,7 @@ mod tests {
         let packet = CRecipeBookUnlock {
             dynamic_recipes: &recipes,
             recipe_ids: &["mod:second", "mod:missing", "mod:second"],
+            blocked_vanilla: None,
         };
         let mut bytes = Vec::new();
         packet
@@ -1136,10 +1177,26 @@ mod tests {
     }
 
     #[test]
+    fn filtered_vanilla_recipe_is_not_unlocked() {
+        let blocked = HashSet::from(["minecraft:bookshelf"]);
+        let packet = CRecipeBookUnlock {
+            dynamic_recipes: &[],
+            recipe_ids: &["bookshelf", "oak_planks"],
+            blocked_vanilla: Some(&blocked),
+        };
+        let mut bytes = Vec::new();
+        packet
+            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .unwrap();
+        assert_eq!(bytes.as_slice().get_var_int().unwrap().0, 1);
+    }
+
+    #[test]
     fn recipe_reward_can_select_a_vanilla_recipe_by_id() {
         let packet = CRecipeBookUnlock {
             dynamic_recipes: &[],
             recipe_ids: &["oak_planks"],
+            blocked_vanilla: None,
         };
         let mut bytes = Vec::new();
         packet
