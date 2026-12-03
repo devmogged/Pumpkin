@@ -61,6 +61,7 @@ fn custom_luminance_is_per_state_and_survives_registry_reopen()
         physical: Block::STONE.default_state,
         luminance: Some(14),
         face_support: None,
+        connections: None,
         predicates: super::StatePredicates::default(),
         water_fill: None,
         random_ticks: false,
@@ -109,6 +110,7 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
         physical: Block::STONE.default_state,
         luminance: None,
         face_support: Some(1 << 4),
+        connections: None,
         predicates: super::StatePredicates {
             opacity: Some(0),
             solid_render: Some(false),
@@ -163,6 +165,62 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
             .default_state
             .is_side_solid(BlockDirection::North)
     );
+    Ok(())
+}
+
+#[test]
+fn native_connections_are_independent_and_survive_registry_reopen()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::BlockDirection::{East, North, South, West};
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("registry.dat");
+    let mut block = definition("test:connections");
+    block.states[0]
+        .properties
+        .insert("variant".into(), "override".into());
+    block.states[0].face_support = Some(1 << 2);
+    block.states[0].connections = super::ConnectionOverrides::new(15, 10, 7, 4);
+    block.states.push(StateDefinition {
+        properties: [("variant".into(), "inherit".into())].into(),
+        physical: Block::STONE.default_state,
+        luminance: None,
+        face_support: Some(1 << 2),
+        connections: None,
+        predicates: super::StatePredicates::default(),
+        water_fill: None,
+        random_ticks: false,
+        carrier: Block::NOTE_BLOCK.default_state.id,
+        carrier_replacement: None,
+        shape: Vec::new(),
+    });
+    let definitions = [block];
+    for _ in 0..2 {
+        let registry = Registry::open(&file, &definitions, &[])?;
+        let block = registry.block("test:connections").ok_or("missing block")?;
+        let state = &block.states[0];
+        let inherited = registry
+            .state(block.states[1].id.as_u32())
+            .ok_or("missing inherited state")?;
+        assert!(inherited.connections.is_none());
+        assert!(inherited.state.is_side_solid(North));
+        let overrides = registry
+            .state(state.id.as_u32())
+            .and_then(|entry| entry.connections)
+            .ok_or("missing connections")?;
+        for (face, pane, wall) in [
+            (North, Some(false), Some(false)),
+            (South, Some(true), Some(false)),
+            (West, Some(false), Some(true)),
+            (East, Some(true), None),
+        ] {
+            assert_eq!(overrides.pane(face), pane);
+            assert_eq!(overrides.wall(face), wall);
+            assert_eq!(state.is_side_solid(face), face == North);
+        }
+    }
+    assert!(super::ConnectionOverrides::new(16, 0, 0, 0).is_none());
+    assert!(super::ConnectionOverrides::new(0, 1, 0, 0).is_none());
     Ok(())
 }
 
@@ -268,6 +326,7 @@ fn definition(name: &str) -> BlockDefinition {
             physical: Block::STONE.default_state,
             luminance: None,
             face_support: None,
+            connections: None,
             predicates: super::StatePredicates::default(),
             water_fill: None,
             carrier: Block::NOTE_BLOCK.default_state.id,
@@ -297,6 +356,7 @@ fn pane_family_uses_physical_templates_not_wire_carriers() -> Result<(), Box<dyn
                 physical,
                 luminance: None,
                 face_support: None,
+                connections: None,
                 predicates: super::StatePredicates::default(),
                 water_fill: None,
                 random_ticks: false,
@@ -384,6 +444,7 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
         physical: Block::STONE.default_state,
         luminance: None,
         face_support: None,
+        connections: None,
         predicates: super::StatePredicates::default(),
         water_fill: None,
         carrier: Block::NOTE_BLOCK.default_state.id,

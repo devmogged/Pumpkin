@@ -76,6 +76,13 @@ impl BlockBehaviour for IronBarsBlock {
 }
 
 fn attaches_to(block: &Block, state: &BlockState, neighbor: &Block, side: BlockDirection) -> bool {
+    if !state.id.is_vanilla()
+        && let Some(connected) = pumpkin_data::content::state(state.id.as_u32())
+            .and_then(|entry| entry.connections)
+            .and_then(|connections| connections.pane(side.opposite()))
+    {
+        return connected;
+    }
     !is_exception_for_connection(neighbor) && state.is_side_solid(side.opposite())
         || neighbor == block
         || neighbor.has_tag(&tag::Block::MINECRAFT_BARS)
