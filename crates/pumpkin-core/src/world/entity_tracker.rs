@@ -161,6 +161,20 @@ impl TrackedEntity {
             .contains_key(uuid)
     }
 
+    /// Send an immediate absolute position and rebase subsequent movement deltas.
+    pub(crate) fn sync_teleport_position(&self, world: &World) {
+        let entity = self.entity.get_entity();
+        let yaw = pack_degrees(entity.yaw.load());
+        let pitch = pack_degrees(entity.pitch.load());
+        self.send_move(entity, MoveSync::Absolute, yaw, pitch, world);
+        entity.last_sent_pos.store(entity.pos.load());
+        entity.last_sent_yaw.store(yaw, Relaxed);
+        entity.last_sent_pitch.store(pitch, Relaxed);
+        self.was_on_ground
+            .store(entity.on_ground.load(Relaxed), Relaxed);
+        self.teleport_delay.store(0, Relaxed);
+    }
+
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
