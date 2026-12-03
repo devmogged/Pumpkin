@@ -273,6 +273,51 @@ impl MenuTransfer<'_> {
 pub type PersistMenu = dyn Fn(&dyn InventoryPlayer, &MenuTransfer<'_>) -> bool + Send + Sync;
 pub type ValidateMenu = dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GhostClickKind {
+    Pickup,
+    QuickMove,
+    Drag,
+}
+
+pub struct GhostClick {
+    pub kind: GhostClickKind,
+    pub slot: Option<usize>,
+    pub player_slot: Option<usize>,
+    pub button: i32,
+    pub drag_slots: u64,
+    pub stack: ItemStack,
+    pub cursor: ItemStack,
+}
+
+pub type GhostAction = dyn Fn(&dyn InventoryPlayer, &GhostClick) + Send + Sync;
+
+#[derive(Clone)]
+struct GhostOwner {
+    slot: u8,
+    stack: ItemStack,
+}
+
+impl GhostOwner {
+    fn matches(&self, player: &PlayerInventory) -> bool {
+        player.get_selected_slot() == self.slot
+            && same_stack(&self.stack, &player.get_stack(usize::from(self.slot)))
+    }
+
+    fn blocks_click(&self, size: usize, slot: i32, button: i32, action: &SlotActionType) -> bool {
+        usize::try_from(slot).ok() == Some(size + 27 + usize::from(self.slot))
+            || (*action == SlotActionType::Swap && button == i32::from(self.slot))
+    }
+}
+
+struct GhostView {
+    key: (u64, u64),
+    owner: GhostOwner,
+    samples: u64,
+    action: Arc<GhostAction>,
+    drag: Option<(i32, u64)>,
+}
+
 /// Close a transactional menu without creating an unjournaled item entity.
 /// Any remainder stays on the cursor and is carried to the player's own screen.
 pub fn settle_cursor(
@@ -342,6 +387,7 @@ pub struct NativeMenu {
     cursor_actions: u64,
     pending_action: Option<MenuAction>,
     preserve_cursor_on_close: bool,
+    ghost: Option<GhostView>,
 }
 
 impl NativeMenu {
@@ -402,6 +448,7 @@ impl NativeMenu {
             cursor_actions: 0,
             pending_action: None,
             preserve_cursor_on_close: false,
+            ghost: None,
         };
         menu.refresh();
         Some(menu)
@@ -409,6 +456,168 @@ impl NativeMenu {
 
     pub fn set_validity(&mut self, validity: Arc<ValidateMenu>) {
         self.validity = Some(validity);
+    }
+
+    /// Make this private view a read-only sample editor bound to the selected stack.
+    pub fn set_ghost(&mut self, key: (u64, u64), samples: u64, action: Arc<GhostAction>) -> bool {
+        if samples == 0
+            || samples >> self.inventory.size() != 0
+            || self
+                .access
+                .iter()
+                .any(|access| access.take || access.insert)
+        {
+            return false;
+        }
+        let slot = self.player_inventory.get_selected_slot();
+        let stack = self.player_inventory.get_stack(usize::from(slot));
+        if stack.is_empty() || slot >= 9 {
+            return false;
+        }
+        let index = self.inventory.size() + 27 + usize::from(slot);
+        let locked = MenuSlot {
+            slot: NormalSlot::new(self.trial_player.clone(), usize::from(slot)),
+            access: SlotAccess {
+                take: false,
+                insert: false,
+            },
+        };
+        locked.set_id(index);
+        self.inner.get_behaviour_mut().slots[index] = Arc::new(locked);
+        self.ghost = Some(GhostView {
+            key,
+            owner: GhostOwner { slot, stack },
+            samples,
+            action,
+            drag: None,
+        });
+        true
+    }
+
+    #[must_use]
+    pub fn is_ghost_view(&self, key: (u64, u64)) -> bool {
+        self.ghost.as_ref().is_some_and(|ghost| ghost.key == key)
+    }
+
+    fn queue_ghost_click(&mut self, click: GhostClick) {
+        let Some(ghost) = &self.ghost else {
+            return;
+        };
+        let owner = ghost.owner.clone();
+        let action = Arc::clone(&ghost.action);
+        let validity = self.validity.clone();
+        self.pending_action = Some(Arc::new(move |player| {
+            if owner.matches(&player.get_inventory())
+                && validity.as_ref().is_none_or(|check| check(player))
+            {
+                action(player, &click);
+            }
+        }));
+    }
+
+    fn ghost_drag(&mut self, slot: i32, button: i32, creative: bool) -> bool {
+        let Some(ghost) = &mut self.ghost else {
+            return false;
+        };
+        let phase = button & 3;
+        let mode = button >> 2;
+        if phase == 0 {
+            ghost.drag = (matches!(mode, 0 | 1) || (mode == 2 && creative)).then_some((mode, 0));
+            return ghost.drag.is_none();
+        }
+        let Some((expected, mask)) = ghost.drag.as_mut() else {
+            return true;
+        };
+        if *expected != mode {
+            ghost.drag = None;
+            self.inner.get_behaviour_mut().drag_slots.clear();
+            return true;
+        }
+        if phase == 1 {
+            if let Ok(index) = usize::try_from(slot)
+                && index < self.inventory.size()
+            {
+                *mask |= ghost.samples & (1 << index);
+                return true;
+            }
+            return false;
+        }
+        let mask = *mask;
+        ghost.drag = None;
+        if phase != 2 || mask == 0 {
+            return phase != 2;
+        }
+        self.inner.get_behaviour_mut().drag_slots.clear();
+        let cursor = self.cursor_stack();
+        if !cursor.is_empty() {
+            self.queue_ghost_click(GhostClick {
+                kind: GhostClickKind::Drag,
+                slot: None,
+                player_slot: None,
+                button: mode,
+                drag_slots: mask,
+                stack: ItemStack::EMPTY.clone(),
+                cursor,
+            });
+        }
+        true
+    }
+
+    fn handle_ghost_click(
+        &mut self,
+        slot: i32,
+        button: i32,
+        action: &SlotActionType,
+        player: &dyn InventoryPlayer,
+    ) -> bool {
+        let Some(ghost) = &mut self.ghost else {
+            return false;
+        };
+        if ghost
+            .owner
+            .blocks_click(self.inventory.size(), slot, button, action)
+        {
+            return true;
+        }
+        if *action == SlotActionType::QuickCraft {
+            return self.ghost_drag(slot, button, player.has_infinite_materials());
+        }
+        ghost.drag = None;
+        self.inner.get_behaviour_mut().drag_slots.clear();
+        let Ok(index) = usize::try_from(slot) else {
+            return false;
+        };
+        let container = index < self.inventory.size();
+        let sample = container && ghost.samples & (1 << index) != 0;
+        let kind = match action {
+            SlotActionType::Pickup if container && matches!(button, 0 | 1) => {
+                GhostClickKind::Pickup
+            }
+            SlotActionType::QuickMove if (!container || sample) && matches!(button, 0 | 1) => {
+                GhostClickKind::QuickMove
+            }
+            SlotActionType::Clone if sample => return !player.has_infinite_materials(),
+            _ => return container,
+        };
+        let Some(screen_slot) = self.inner.get_behaviour().slots.get(index) else {
+            return true;
+        };
+        let player_slot = (!container).then(|| screen_slot.get_index());
+        let stack = if let Some(index) = player_slot {
+            self.player_inventory.get_stack(index)
+        } else {
+            screen_slot.get_stack()
+        };
+        self.queue_ghost_click(GhostClick {
+            kind,
+            slot: Some(index),
+            player_slot,
+            button,
+            drag_slots: 0,
+            stack,
+            cursor: self.cursor_stack(),
+        });
+        true
     }
 
     pub fn set_slot_action(&mut self, index: usize, action: MenuAction) -> bool {
@@ -517,6 +726,7 @@ impl NativeMenu {
     ) -> bool {
         if player.is_spectator()
             || !self.can_use(player)
+            || self.ghost.is_some()
             || targets.is_empty()
             || targets.len() > self.inventory.size()
         {
@@ -617,7 +827,10 @@ impl ScreenHandler for NativeMenu {
         self.pending_action.take()
     }
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
-        self.validity.as_ref().is_none_or(|check| check(player))
+        self.ghost
+            .as_ref()
+            .is_none_or(|ghost| ghost.owner.matches(&self.player_inventory))
+            && self.validity.as_ref().is_none_or(|check| check(player))
     }
     fn get_behaviour(&self) -> &ScreenHandlerBehaviour {
         self.inner.get_behaviour()
@@ -651,6 +864,12 @@ impl ScreenHandler for NativeMenu {
         let Ok(index) = usize::try_from(slot_index) else {
             return;
         };
+        if self.ghost.as_ref().is_some_and(|ghost| {
+            index < self.inventory.size()
+                || index == self.inventory.size() + 27 + usize::from(ghost.owner.slot)
+        }) {
+            return;
+        }
         if index < self.inventory.size() {
             self.inner
                 .set_selected_bundle_item_index(slot_index, selected_item_index);
@@ -681,6 +900,9 @@ impl ScreenHandler for NativeMenu {
         player: &dyn InventoryPlayer,
     ) {
         if player.is_spectator() || !self.can_use(player) {
+            return;
+        }
+        if self.handle_ghost_click(slot, button, &action, player) {
             return;
         }
         if let Ok(slot) = usize::try_from(slot)
@@ -765,23 +987,32 @@ impl ScreenHandler for NativeMenu {
         let save = (changed || player_changed)
             .then(|| player.prepare_menu_save(&old_cursor))
             .flatten();
-        let committed = after.commit(&self.player_inventory, &before, |after_player| {
-            (!changed && !player_changed)
-                || (self.persist)(
-                    player,
-                    &MenuTransfer {
-                        before_container: &stored,
-                        after_container: &proposed,
-                        overflow: &[],
-                        before_player: &before,
-                        after_player,
-                        before_cursor: &old_cursor,
-                        after_cursor: &new_cursor,
-                        drops: &drops,
-                        player_save: save.as_ref(),
-                    },
+        let owner_unchanged = self.ghost.as_ref().is_none_or(|ghost| {
+            after.selected == ghost.owner.slot
+                && same_stack(
+                    &after.main[usize::from(ghost.owner.slot)],
+                    &ghost.owner.stack,
                 )
+                && !changed
         });
+        let committed = owner_unchanged
+            && after.commit(&self.player_inventory, &before, |after_player| {
+                (!changed && !player_changed)
+                    || (self.persist)(
+                        player,
+                        &MenuTransfer {
+                            before_container: &stored,
+                            after_container: &proposed,
+                            overflow: &[],
+                            before_player: &before,
+                            after_player,
+                            before_cursor: &old_cursor,
+                            after_cursor: &new_cursor,
+                            drops: &drops,
+                            player_save: save.as_ref(),
+                        },
+                    )
+            });
         if committed {
             if changed {
                 stored.clone_from(&proposed);
@@ -806,5 +1037,54 @@ impl ScreenHandler for NativeMenu {
             self.refresh();
             self.inner.sync_state();
         }
+    }
+}
+
+#[cfg(test)]
+mod ghost_tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn ghost_owner_requires_exact_stack_and_selected_slot() {
+        let inventory = PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(crate::build_equipment_slots()),
+        );
+        let stack = ItemStack::new(2, &Item::ARROW);
+        inventory.set_selected_slot(3);
+        inventory.set_stack(3, stack.clone());
+        let owner = GhostOwner { slot: 3, stack };
+        assert!(owner.matches(&inventory));
+        inventory.set_stack(3, ItemStack::new(1, &Item::ARROW));
+        assert!(!owner.matches(&inventory));
+        inventory.set_stack(3, ItemStack::new(2, &Item::OAK_LOG));
+        assert!(!owner.matches(&inventory));
+        inventory.set_stack(3, owner.stack.clone());
+        inventory.set_stack(4, owner.stack.clone());
+        inventory.set_selected_slot(4);
+        assert!(!owner.matches(&inventory));
+    }
+
+    #[test]
+    fn ghost_owner_blocks_direct_clicks_and_indirect_hotbar_swaps() {
+        let owner = GhostOwner {
+            slot: 3,
+            stack: ItemStack::new(1, &Item::ARROW),
+        };
+        let owner_screen_slot = 18 + 27 + 3;
+        for action in [
+            SlotActionType::Pickup,
+            SlotActionType::QuickMove,
+            SlotActionType::Swap,
+            SlotActionType::PickupAll,
+            SlotActionType::Throw,
+            SlotActionType::QuickCraft,
+        ] {
+            assert!(owner.blocks_click(18, owner_screen_slot, 0, &action));
+        }
+        assert!(owner.blocks_click(18, 20, 3, &SlotActionType::Swap));
+        assert!(!owner.blocks_click(18, 20, 4, &SlotActionType::Swap));
+        assert!(!owner.blocks_click(18, 20, 0, &SlotActionType::Pickup));
     }
 }
