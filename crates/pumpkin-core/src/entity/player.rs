@@ -99,6 +99,26 @@ pub fn install_player_pre_attack_hook(hook: PlayerPreAttackHook) -> bool {
     PRE_ATTACK_HOOK.set(hook).is_ok()
 }
 
+type BlockAttackStartHook =
+    fn(&Player, BlockPos, &BlockState, pumpkin_data::BlockDirection) -> bool;
+static BLOCK_ATTACK_START_HOOK: OnceLock<BlockAttackStartHook> = OnceLock::new();
+
+/// Install a synchronous start-dig hook. True prevents native mining.
+pub fn install_block_attack_start_hook(hook: BlockAttackStartHook) -> bool {
+    BLOCK_ATTACK_START_HOOK.set(hook).is_ok()
+}
+
+pub(crate) fn block_attack_start_handled(
+    player: &Player,
+    position: BlockPos,
+    state: &BlockState,
+    face: pumpkin_data::BlockDirection,
+) -> bool {
+    BLOCK_ATTACK_START_HOOK
+        .get()
+        .is_some_and(|hook| hook(player, position, state, face))
+}
+
 type PlayerPreDamageHook = fn(&Player, &DamageType) -> bool;
 static PRE_DAMAGE_HOOK: OnceLock<PlayerPreDamageHook> = OnceLock::new();
 
