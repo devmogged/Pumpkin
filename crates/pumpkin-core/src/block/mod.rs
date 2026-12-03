@@ -9,7 +9,8 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::player::Player;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
-use std::sync::Arc;
+use pumpkin_nbt::compound::NbtCompound;
+use std::sync::{Arc, OnceLock};
 
 pub mod blocks;
 pub mod entities;
@@ -566,8 +567,70 @@ pub struct BlockEvent {
     pub data: u8,
 }
 
+pub type BlockLootTransform =
+    fn(&World, BlockPos, BlockStateId, Option<&NbtCompound>, Vec<ItemStack>) -> Vec<ItemStack>;
+
+static BLOCK_LOOT_TRANSFORM: OnceLock<BlockLootTransform> = OnceLock::new();
+
+/// Install a synchronous transform of fully rolled native block drops.
+pub fn install_block_loot_transform(transform: BlockLootTransform) -> bool {
+    BLOCK_LOOT_TRANSFORM.set(transform).is_ok()
+}
+
+pub(crate) struct BlockLootPreimage {
+    state: BlockStateId,
+    entity: Option<NbtCompound>,
+}
+
+impl BlockLootPreimage {
+    pub(crate) fn capture(world: &World, pos: &BlockPos, state: BlockStateId) -> Option<Self> {
+        if BLOCK_LOOT_TRANSFORM.get().is_none() || !state.is_vanilla() {
+            return None;
+        }
+        let entity = if state.to_state().block_entity_type == u16::MAX {
+            None
+        } else {
+            world.get_block_entity_nbt(pos)
+        };
+        Some(Self { state, entity })
+    }
+}
+
 /// Rolls the block's loot table and fires `BlockDropItemEvent`, without spawning anything.
 pub fn collect_loot(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    params: &LootContextParameters,
+) -> Vec<ItemStack> {
+    let preimage = BlockLootPreimage::capture(
+        world,
+        pos,
+        params
+            .block_state
+            .map_or_else(|| world.get_block_state_id(pos), |state| state.id),
+    );
+    collect_loot_with_preimage(world, block, pos, params, preimage)
+}
+
+fn collect_loot_with_preimage(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    params: &LootContextParameters,
+    preimage: Option<BlockLootPreimage>,
+) -> Vec<ItemStack> {
+    let items = roll_loot(world, block, pos, params);
+    if let Some(preimage) = preimage
+        && let Some(transform) = BLOCK_LOOT_TRANSFORM.get()
+        && !items.is_empty()
+    {
+        return transform(world, *pos, preimage.state, preimage.entity.as_ref(), items);
+    }
+    items
+}
+
+fn roll_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
@@ -627,7 +690,25 @@ pub fn drop_loot(
     experience: bool,
     params: &LootContextParameters,
 ) {
-    for stack in collect_loot(world, block, pos, params) {
+    let preimage = BlockLootPreimage::capture(
+        world,
+        pos,
+        params
+            .block_state
+            .map_or_else(|| world.get_block_state_id(pos), |state| state.id),
+    );
+    drop_loot_with_preimage(world, block, pos, experience, params, preimage);
+}
+
+pub(crate) fn drop_loot_with_preimage(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    experience: bool,
+    params: &LootContextParameters,
+    preimage: Option<BlockLootPreimage>,
+) {
+    for stack in collect_loot_with_preimage(world, block, pos, params, preimage) {
         world.drop_stack(pos, stack);
     }
 
