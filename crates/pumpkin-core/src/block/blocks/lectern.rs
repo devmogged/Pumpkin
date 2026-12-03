@@ -52,20 +52,12 @@ impl LecternController for LecternPageController {
         let Some(entity) = self.entity() else {
             return;
         };
-        let page_count = entity.page_count();
-        let page = page.clamp(0, (page_count - 1).max(0));
-        if page == entity.page.load(Ordering::Relaxed) as i32 {
-            return;
+        if entity.set_page(page) {
+            LecternBlock::pulse(&self.world, &self.position);
         }
-        entity.page.store(page as usize, Ordering::Relaxed);
-        entity.mark_dirty();
-        LecternBlock::pulse(&self.world, &self.position);
     }
 
     fn on_book_taken(&self) {
-        if let Some(entity) = self.entity() {
-            entity.page.store(0, Ordering::Relaxed);
-        }
         LecternBlock::set_has_book(&self.world, &self.position, false);
     }
 }

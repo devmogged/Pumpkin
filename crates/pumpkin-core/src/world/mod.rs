@@ -385,6 +385,16 @@ pub type EntityAddedHook = fn(&World, &Arc<dyn EntityBase>);
 
 static ENTITY_ADDED: std::sync::OnceLock<EntityAddedHook> = std::sync::OnceLock::new();
 
+/// Optional native collision override for an entity moving through a custom state.
+pub type EntityCollisionShape =
+    fn(&World, BlockPos, BlockStateId, &dyn EntityBase) -> Option<Vec<BoundingBox>>;
+static ENTITY_COLLISION_SHAPE: std::sync::OnceLock<EntityCollisionShape> =
+    std::sync::OnceLock::new();
+
+pub fn install_entity_collision_shape(hook: EntityCollisionShape) -> bool {
+    ENTITY_COLLISION_SHAPE.set(hook).is_ok()
+}
+
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
 type DurableEntityPending = fn(&World, Uuid) -> bool;
@@ -3064,9 +3074,27 @@ impl World {
                         collisions.push(shape);
                     }
                 }
+            } else if let Some(shapes) = (!state.id.is_vanilla())
+                .then(|| ENTITY_COLLISION_SHAPE.get())
+                .flatten()
+                .and_then(|hook| hook(self, pos, state.id, entity))
+            {
+                for shape in shapes {
+                    let shape = shape.at_pos(pos);
+                    if shape.intersects(&bounding_box) {
+                        collided = true;
+                        collisions.push(shape);
+                    }
+                }
             } else if state.id.is_vanilla()
                 || pumpkin_data::content::state(state.id.as_u32())
-                    .and_then(|state| state.scaffolding.as_ref())
+                    .and_then(|state| {
+                        state
+                            .outline_shape
+                            .is_none()
+                            .then_some(state.scaffolding.as_ref())
+                            .flatten()
+                    })
                     .is_none_or(|props| {
                         // A permanent bottom scaffold always collides. The other
                         // states inherit scaffolding's standing and descending checks.
@@ -8519,6 +8547,119 @@ impl World {
             .flatten()
     }
 
+    /// Read an occupied lectern's exact stack, page and live identity without loading chunks.
+    pub fn lectern_book_snapshot(
+        &self,
+        pos: &BlockPos,
+    ) -> Option<(BlockStateId, u64, i32, NbtCompound)> {
+        use crate::block::entities::lectern::LecternBlockEntity;
+        use pumpkin_data::block_properties::LecternLikeProperties;
+        let entity = self.get_block_entity(pos)?;
+        let _mutation = self.block_mutation();
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        self.level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                let entities = self.block_entities.get(&chunk_pos)?;
+                let current = entities.get(pos)?;
+                if !Arc::ptr_eq(current, &entity) {
+                    return None;
+                }
+                let lectern = current.as_any().downcast_ref::<LecternBlockEntity>()?;
+                chunk
+                    .section
+                    .with_block_absolute_y(
+                        relative.x as usize,
+                        relative.y,
+                        relative.z as usize,
+                        |state| {
+                            if Block::from_state_id(state) != &Block::LECTERN
+                                || !LecternLikeProperties::from_state_id(state).has_book
+                            {
+                                return None;
+                            }
+                            let (page, book) = lectern.book_snapshot()?;
+                            Some((state, lectern.incarnation(), page, book))
+                        },
+                    )
+                    .flatten()
+            })
+            .flatten()
+    }
+
+    /// Replace the live inventory only while the loaded lectern and exact snapshot match.
+    pub fn compare_lectern_book(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        expected_state: BlockStateId,
+        incarnation: u64,
+        expected_page: i32,
+        expected: &NbtCompound,
+        replacement: pumpkin_data::item_stack::ItemStack,
+        page: i32,
+    ) -> bool {
+        use crate::block::blocks::lectern::LecternBlock;
+        use crate::block::entities::lectern::LecternBlockEntity;
+        use pumpkin_data::block_properties::LecternLikeProperties;
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        let changed = {
+            let _mutation = self.block_mutation();
+            self.level
+                .read_chunk_sync(&chunk_pos, |chunk| {
+                    let _pending = chunk
+                        .pending_block_entities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let entities = self.block_entities.get(&chunk_pos)?;
+                    let current = entities.get(pos)?;
+                    let lectern = current.as_any().downcast_ref::<LecternBlockEntity>()?;
+                    if lectern.incarnation() != incarnation {
+                        return None;
+                    }
+                    chunk
+                        .section
+                        .with_block_absolute_y(
+                            relative.x as usize,
+                            relative.y,
+                            relative.z as usize,
+                            |state| {
+                                if state != expected_state
+                                    || Block::from_state_id(state) != &Block::LECTERN
+                                    || !LecternLikeProperties::from_state_id(state).has_book
+                                {
+                                    return None;
+                                }
+                                let page_changed = lectern.compare_book(
+                                    expected_page,
+                                    expected,
+                                    replacement,
+                                    page,
+                                )?;
+                                chunk.mark_dirty(true);
+                                Some((current.clone(), page_changed))
+                            },
+                        )
+                        .flatten()
+                })
+                .flatten()
+        };
+        let Some((entity, page_changed)) = changed else {
+            return false;
+        };
+        self.update_block_entity(&entity);
+        if page_changed
+            && self
+                .get_block_entity(pos)
+                .is_some_and(|current| Arc::ptr_eq(&current, &entity))
+            && self.get_block_state_id_if_loaded(pos).is_some_and(|state| {
+                Block::from_state_id(state) == &Block::LECTERN
+                    && LecternLikeProperties::from_state_id(state).has_book
+            })
+        {
+            LecternBlock::pulse(self, pos);
+        }
+        true
+    }
+
     /// Compare state, incarnation and saved custom fields, then commit the
     /// new fields to the live entity and its loaded chunk's saved copy.
     /// No mod callbacks or network operations run under these locks.
@@ -10490,6 +10631,45 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+    }
+
+    #[tokio::test]
+    async fn leaf_distance_propagates_each_game_tick() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use pumpkin_data::block_properties::OakLeavesLikeProperties;
+        use pumpkin_world::world::BlockFlags;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        force_test_chunk(&world);
+
+        let mut props = OakLeavesLikeProperties::from_state_id(Block::OAK_LEAVES.default_state.id);
+        props.distance = 7;
+        props.persistent = true;
+        let leaf_state = props.to_state_id(&Block::OAK_LEAVES);
+        let leaves = [5, 6, 7, 8].map(|x| BlockPos::new(x, 80, 8));
+        for pos in &leaves {
+            world.set_block_state(pos, leaf_state, BlockFlags::UPDATE_KNOWN_SHAPE);
+        }
+        world.set_block_state(
+            &BlockPos::new(4, 80, 8),
+            Block::OAK_LOG.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+
+        let distances = || {
+            leaves.map(|pos| {
+                OakLeavesLikeProperties::from_state_id(world.get_block_state_id(&pos)).distance
+            })
+        };
+        assert_eq!(distances(), [7, 7, 7, 7]);
+        for expected in [[1, 7, 7, 7], [1, 2, 7, 7], [1, 2, 3, 7], [1, 2, 3, 4]] {
+            let _ = world.tick_chunks();
+            assert_eq!(distances(), expected);
+        }
+
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

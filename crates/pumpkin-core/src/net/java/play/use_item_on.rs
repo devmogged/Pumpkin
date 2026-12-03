@@ -121,7 +121,16 @@ impl JavaClient {
         // Content items may intercept before either block interaction or sneak-use.
         let pre_result =
             ItemRegistry::pre_use_on_block(&mut item, player, position, face, cursor_pos);
-        if !should_try_block_placement(&pre_result) {
+        let Some(use_clicked_block) = pre_use_block_interaction(
+            &pre_result,
+            sneaking && (!held_item_empty || !off_hand_item_empty),
+            || {
+                server
+                    .block_registry
+                    .get_pumpkin_block(block.id)
+                    .is_some_and(|behaviour| behaviour.allows_sneak_use(block))
+            },
+        ) else {
             if pre_result.consumes_action() || !item.are_equal(&before) {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
             }
@@ -130,15 +139,10 @@ impl JavaClient {
             }
             sync_used_hand_item(player, hand, slot_index, &before, item);
             return Ok(());
-        }
+        };
 
         // Code based on the java class ServerPlayerInteractionManager
-        if should_use_block(sneaking, held_item_empty, off_hand_item_empty, || {
-            server
-                .block_registry
-                .get_pumpkin_block(block.id)
-                .is_some_and(|behaviour| behaviour.allows_sneak_use(block))
-        }) {
+        if use_clicked_block {
             let result = Self::call_use_item_on(
                 player,
                 &position,
@@ -286,27 +290,56 @@ impl JavaClient {
     }
 }
 
-fn should_use_block(
-    sneaking: bool,
-    held_item_empty: bool,
-    off_hand_item_empty: bool,
+// None ends dispatch; Some continues item use and selects whether block use runs first.
+fn pre_use_block_interaction(
+    result: &BlockActionResult,
+    sneaking_with_item: bool,
     allows_sneak_use: impl FnOnce() -> bool,
-) -> bool {
-    !sneaking || (held_item_empty && off_hand_item_empty) || allows_sneak_use()
+) -> Option<bool> {
+    match result {
+        BlockActionResult::Pass => Some(!sneaking_with_item || allows_sneak_use()),
+        BlockActionResult::SkipBlockUse => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::should_use_block;
+    use super::{BlockActionResult, pre_use_block_interaction};
 
     #[test]
-    fn sneak_use_opt_in_respects_both_hands() {
-        for (main_empty, off_empty) in [(false, true), (true, false), (false, false)] {
-            assert!(!should_use_block(true, main_empty, off_empty, || false));
-            assert!(should_use_block(true, main_empty, off_empty, || true));
-            assert!(should_use_block(false, main_empty, off_empty, || false));
+    fn pre_use_can_skip_block_interaction_without_ending_item_use() {
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, false, || true),
+            Some(false)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, true, || true),
+            Some(false)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::Pass, false, || false),
+            Some(true)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::Pass, true, || false),
+            Some(false)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::Pass, true, || true),
+            Some(true)
+        );
+        for result in [
+            BlockActionResult::Success,
+            BlockActionResult::SuccessServer,
+            BlockActionResult::Consume,
+            BlockActionResult::ConsumeWithHandCommit,
+            BlockActionResult::Fail,
+            BlockActionResult::PassToDefaultBlockAction,
+        ] {
+            assert_eq!(pre_use_block_interaction(&result, false, || true), None);
+            assert_eq!(pre_use_block_interaction(&result, true, || true), None);
         }
-        assert!(should_use_block(true, true, true, || false));
     }
 }
 

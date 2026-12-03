@@ -247,13 +247,49 @@ impl RecipeResult {
         slot: usize,
         ingredient: &ItemStack,
     ) -> Option<ItemStack> {
-        ingredient.crafting_remainder().or_else(|| {
+        ingredient.crafting_remainder_or_else(|| {
             self.remaining_items
                 .as_ref()
                 .and_then(|rems| rems.get(slot))
                 .and_then(Clone::clone)
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn vanilla_remainder_override_suppresses_recipe_fallback() {
+    use pumpkin_data::item_stack::{VanillaItemOverride, register_vanilla_item_override};
+
+    let ingredient = ItemStack::new(1, &Item::DRAGON_BREATH);
+    let result = RecipeResult::from_stack(
+        ItemStack::new(1, &Item::PAPER),
+        Some(vec![Some(ItemStack::new(1, &Item::GLASS_BOTTLE))]),
+    );
+    assert_eq!(
+        result
+            .remaining_item_for_slot(0, &ingredient)
+            .map(|stack| stack.item.id),
+        Some(Item::GLASS_BOTTLE.id)
+    );
+    register_vanilla_item_override(&Item::DRAGON_BREATH, VanillaItemOverride::Remainder(None));
+    assert!(ingredient.crafting_remainder().is_none());
+    assert!(result.remaining_item_for_slot(0, &ingredient).is_none());
+    register_vanilla_item_override(
+        &Item::DRAGON_BREATH,
+        VanillaItemOverride::Remainder(Some(&Item::BUCKET)),
+    );
+    assert_eq!(
+        result
+            .remaining_item_for_slot(0, &ingredient)
+            .map(|stack| stack.item.id),
+        Some(Item::BUCKET.id)
+    );
+    let control = ItemStack::new(1, &Item::LAVA_BUCKET);
+    assert_eq!(
+        control.crafting_remainder().map(|stack| stack.item.id),
+        Some(Item::BUCKET.id)
+    );
 }
 
 fn resolve_result_item(result: &RecipeResultStruct, fallback: &'static Item) -> &'static Item {

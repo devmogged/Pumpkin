@@ -204,6 +204,7 @@ struct Candidate<'a> {
     entry: Entry<'a>,
     item: Option<&'static Item>,
     parents: Vec<Functions<'a>>,
+    appended: bool,
 }
 struct Stack {
     item: &'static Item,
@@ -342,8 +343,9 @@ impl Generator<'_, '_> {
             return;
         }
         let chain = chain(table.functions(), outer);
-        for pool in table.pools() {
-            self.pool(pool, &chain, output);
+        let entries = key.map_or_else(Vec::new, super::loot_pool_entries);
+        for (index, pool) in table.pools().enumerate() {
+            self.pool(pool, index, &entries, &chain, output);
         }
         if !self.suppress_append
             && let (Some(key), Some(hook)) = (key, super::LOOT_APPEND.get())
@@ -390,7 +392,14 @@ impl Generator<'_, '_> {
         }
         self.visited.remove(&identity);
     }
-    fn pool(&mut self, pool: Pool<'_>, outer: &[Functions<'_>], output: &mut Vec<Stack>) {
+    fn pool(
+        &mut self,
+        pool: Pool<'_>,
+        index: usize,
+        additions: &[(u32, DynamicLootEntry)],
+        outer: &[Functions<'_>],
+        output: &mut Vec<Stack>,
+    ) {
         if !self.test(pool.condition()) {
             return;
         }
@@ -403,6 +412,13 @@ impl Generator<'_, '_> {
             let mut candidates = Vec::new();
             for entry in pool.entries().iter() {
                 self.expand(entry, &mut Vec::new(), &mut candidates);
+            }
+            for (_, entry) in additions.iter().filter(|(pool, _)| *pool as usize == index) {
+                let start = candidates.len();
+                self.expand(Entry::Dynamic(entry), &mut Vec::new(), &mut candidates);
+                for candidate in &mut candidates[start..] {
+                    candidate.appended = true;
+                }
             }
             candidates.retain(|candidate| candidate.entry.weight(self.params.luck) > 0);
             let Some(total) = candidates.iter().try_fold(0i32, |sum, candidate| {
@@ -430,7 +446,10 @@ impl Generator<'_, '_> {
             let mut entry_functions = chain(candidate.entry.functions(), &[]);
             entry_functions.extend(candidate.parents.iter().rev().copied());
             entry_functions.extend_from_slice(&functions);
+            let previous = self.suppress_append;
+            self.suppress_append |= candidate.appended;
             self.create(candidate, &entry_functions, output);
+            self.suppress_append = previous;
         }
     }
     fn expand<'a>(
@@ -485,6 +504,7 @@ impl Generator<'_, '_> {
                         entry,
                         item: Some(item),
                         parents: parents.clone(),
+                        appended: false,
                     });
                 }
             }
@@ -493,6 +513,7 @@ impl Generator<'_, '_> {
                 entry,
                 item: None,
                 parents: parents.clone(),
+                appended: false,
             });
         }
         true

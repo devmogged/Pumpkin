@@ -123,8 +123,8 @@ fn generate_structure_position_checked(
             StructureType::Shipwreck => StructureKeys::Shipwreck,
             StructureType::Stronghold => StructureKeys::Stronghold,
             StructureType::SwampHut => StructureKeys::SwampHut,
-            // Ruined portal setups are still hardcoded per vanilla structure.
-            StructureType::RuinedPortal | StructureType::Unknown => return None,
+            StructureType::RuinedPortal => StructureKeys::RuinedPortal,
+            StructureType::Unknown => return None,
         },
         key => key,
     };
@@ -216,7 +216,9 @@ fn generate_structure_position_checked(
         | StructureKeys::RuinedPortalMountain
         | StructureKeys::RuinedPortalOcean
         | StructureKeys::RuinedPortalNether => {
-            let generator = RuinedPortalGenerator { variant: key };
+            let generator = RuinedPortalGenerator {
+                setups: structure.setups,
+            };
             generator
                 .get_structure_position(context)
                 .filter(|pos| is_valid_biome(pos.start_pos))

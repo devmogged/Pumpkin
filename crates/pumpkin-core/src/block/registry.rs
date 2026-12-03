@@ -505,6 +505,8 @@ pub enum BlockActionResult {
     Pass,
     /// Use default action for the block: `normal_use` | Same as `PASS_TO_DEFAULT_BLOCK_ACTION` in vanilla
     PassToDefaultBlockAction,
+    /// Pre-use only: skip the clicked block's interaction and continue item use.
+    SkipBlockUse,
 }
 
 impl BlockActionResult {
