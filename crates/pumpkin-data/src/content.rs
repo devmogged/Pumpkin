@@ -186,6 +186,7 @@ pub struct Registry {
     client_climbable: Vec<u16>,
     replacements: HashMap<BlockStateId, BlockStateId>,
     fire: HashMap<BlockId, BlockFire>,
+    mining_materials: HashMap<u16, u16>,
     crafting_remainders: HashMap<u16, &'static Item>,
 }
 
@@ -435,6 +436,11 @@ impl Registry {
             }));
 
             registry.blocks.insert(block_id, block);
+            if let Some(material) = &def.material {
+                registry
+                    .mining_materials
+                    .insert(block_id, material.template.id.as_u16());
+            }
             if let Some(fire) = def.fire {
                 registry.fire.insert(block.id, fire);
             }
@@ -765,6 +771,16 @@ pub fn client_climbable_carriers() -> &'static [u16] {
     CONTENT
         .get()
         .map_or(&[], |registry| &registry.client_climbable)
+}
+
+/// Native block IDs and the vanilla material IDs that supply their mining defaults.
+pub fn mining_materials() -> impl Iterator<Item = (u16, u16)> {
+    CONTENT.get().into_iter().flat_map(|registry| {
+        registry
+            .mining_materials
+            .iter()
+            .map(|(&id, &material)| (id, material))
+    })
 }
 
 pub(crate) fn block_by_id(id: u16) -> Option<&'static Block> {
