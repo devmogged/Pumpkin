@@ -809,3 +809,25 @@ fn block_item_defaults_preserve_carrier_and_registry_identity()
     );
     Ok(())
 }
+
+#[test]
+fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
+    use crate::item_stack::{ItemStack, VanillaItemOverride, register_vanilla_item_override};
+
+    let torch = ItemStack::new(1, &Item::TORCH);
+    let soul_torch = ItemStack::new(1, &Item::SOUL_TORCH);
+    let coal = ItemStack::new(1, &Item::COAL);
+    assert!(!torch.is_cooking_fuel());
+    assert!(!soul_torch.is_cooking_fuel());
+    register_vanilla_item_override(&Item::TORCH, VanillaItemOverride::Fuel(200));
+    register_vanilla_item_override(&Item::TORCH, VanillaItemOverride::Fuel(400));
+    register_vanilla_item_override(&Item::SOUL_TORCH, VanillaItemOverride::Fuel(400));
+    assert!(torch.is_cooking_fuel());
+    assert_eq!(torch.cooking_fuel_ticks(false), Some(400));
+    assert_eq!(soul_torch.cooking_fuel_ticks(false), Some(400));
+    assert_eq!(torch.cooking_fuel_ticks(true), Some(200));
+    assert_eq!(coal.cooking_fuel_ticks(false), Some(1600));
+    register_vanilla_item_override(&Item::SOUL_TORCH, VanillaItemOverride::Fuel(0));
+    assert!(!soul_torch.is_cooking_fuel());
+    assert_eq!(torch.cooking_fuel_ticks(false), Some(400));
+}

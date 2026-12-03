@@ -399,11 +399,11 @@ macro_rules! impl_inventory_for_cooking {
             fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
                 match slot {
                     2 => false,
-                    1 => stack
-                        .get_data_component::<pumpkin_data::data_component_impl::CookingFuelImpl>()
-                        .is_some()
-                        || (stack.item.id == pumpkin_data::item::Item::BUCKET.id
-                            && self.get_stack(1).item.id != pumpkin_data::item::Item::BUCKET.id),
+                    1 => {
+                        stack.is_cooking_fuel()
+                            || (stack.item.id == pumpkin_data::item::Item::BUCKET.id
+                                && self.get_stack(1).item.id != pumpkin_data::item::Item::BUCKET.id)
+                    }
                     _ => slot < Self::INVENTORY_SIZE,
                 }
             }
@@ -416,13 +416,13 @@ macro_rules! impl_inventory_for_cooking {
             ) -> bool {
                 match slot {
                     2 => false,
-                    1 => stack
-                        .get_data_component::<pumpkin_data::data_component_impl::CookingFuelImpl>()
-                        .is_some()
-                        || (stack.item.id == pumpkin_data::item::Item::BUCKET.id
-                            && inventory.get(1).is_some_and(|current| {
-                                current.item.id != pumpkin_data::item::Item::BUCKET.id
-                            })),
+                    1 => {
+                        stack.is_cooking_fuel()
+                            || (stack.item.id == pumpkin_data::item::Item::BUCKET.id
+                                && inventory.get(1).is_some_and(|current| {
+                                    current.item.id != pumpkin_data::item::Item::BUCKET.id
+                                }))
+                    }
                     _ => slot < Self::INVENTORY_SIZE,
                 }
             }
@@ -520,10 +520,7 @@ macro_rules! impl_block_entity_for_cooking {
                             $recipe_kind,
                             CookingRecipeKind::Blasting | CookingRecipeKind::Smoking
                         );
-                        let fuel_component = bottom_item
-                            .get_data_component::<pumpkin_data::data_component_impl::CookingFuelImpl>();
-                        let adjusted_fuel_ticks = fuel_component
-                            .map_or(0, |fuel| fuel.get_burn_ticks(is_fast));
+                        let adjusted_fuel_ticks = bottom_item.cooking_fuel_ticks(is_fast).unwrap_or(0);
 
                         let mut burn_ticks = adjusted_fuel_ticks;
                         let mut burn_cancelled = false;
@@ -548,11 +545,10 @@ macro_rules! impl_block_entity_for_cooking {
                                 is_dirty = true;
                                 if let Ok(mut items_guard) = self.items.try_write() {
                                     if !items_guard[1].is_empty() {
-                                        let remainder = items_guard[1].item.crafting_remainder;
+                                        let remainder = items_guard[1].crafting_remainder();
                                         items_guard[1].decrement(1);
-                                        if let Some(remainder_item) = remainder
+                                        if let Some(remainder_stack) = remainder
                                         {
-                                            let remainder_stack = ItemStack::new(1, remainder_item);
                                             if items_guard[1].is_empty() {
                                                 items_guard[1] = remainder_stack;
                                             } else {
