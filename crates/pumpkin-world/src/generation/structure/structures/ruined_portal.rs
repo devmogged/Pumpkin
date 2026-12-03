@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use pumpkin_data::{
-    Block, BlockId, BlockState, Mirror, Rotation, block_properties::blocks_movement,
-    structures::StructureKeys,
+    Block, BlockId, BlockState, Mirror, Rotation,
+    block_properties::blocks_movement,
+    structures::{RuinedPortalPlacement as VerticalPlacement, RuinedPortalSetup},
 };
 use pumpkin_util::{
     HeightMap,
@@ -51,140 +52,6 @@ const STRUCTURE_LOCATION_GIANT_PORTALS: &[&str] = &[
 const NETHERRACK_PROBABILITY_BY_DISTANCE: &[f32] = &[
     1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.8, 0.7, 0.6, 0.4, 0.2,
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VerticalPlacement {
-    OnLandSurface,
-    PartlyBuried,
-    OnOceanFloor,
-    InMountain,
-    Underground,
-    InNether,
-}
-
-impl VerticalPlacement {
-    #[must_use]
-    pub const fn get_heightmap_type(self) -> HeightMap {
-        match self {
-            Self::OnOceanFloor => HeightMap::OceanFloorWg,
-            _ => HeightMap::WorldSurfaceWg,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RuinedPortalSetup {
-    pub placement: VerticalPlacement,
-    pub air_pocket_probability: f32,
-    pub mossiness: f32,
-    pub overgrown: bool,
-    pub vines: bool,
-    pub can_be_cold: bool,
-    pub replace_with_blackstone: bool,
-    pub weight: f32,
-}
-
-impl RuinedPortalSetup {
-    #[must_use]
-    pub const fn setups_for_variant(variant: StructureKeys) -> &'static [Self] {
-        match variant {
-            StructureKeys::RuinedPortalNether => &[Self {
-                placement: VerticalPlacement::InNether,
-                air_pocket_probability: 0.0,
-                mossiness: 0.0,
-                overgrown: false,
-                vines: false,
-                can_be_cold: false,
-                replace_with_blackstone: true,
-                weight: 1.0,
-            }],
-            StructureKeys::RuinedPortalDesert => &[Self {
-                placement: VerticalPlacement::PartlyBuried,
-                air_pocket_probability: 0.0,
-                mossiness: 0.0,
-                overgrown: false,
-                vines: false,
-                can_be_cold: false,
-                replace_with_blackstone: false,
-                weight: 1.0,
-            }],
-            StructureKeys::RuinedPortalJungle => &[Self {
-                placement: VerticalPlacement::OnLandSurface,
-                air_pocket_probability: 0.0,
-                mossiness: 0.8,
-                overgrown: true,
-                vines: true,
-                can_be_cold: false,
-                replace_with_blackstone: false,
-                weight: 1.0,
-            }],
-            StructureKeys::RuinedPortalSwamp => &[Self {
-                placement: VerticalPlacement::OnOceanFloor,
-                air_pocket_probability: 0.0,
-                mossiness: 0.5,
-                overgrown: false,
-                vines: true,
-                can_be_cold: false,
-                replace_with_blackstone: false,
-                weight: 1.0,
-            }],
-            StructureKeys::RuinedPortalOcean => &[Self {
-                placement: VerticalPlacement::OnOceanFloor,
-                air_pocket_probability: 0.0,
-                mossiness: 0.8,
-                overgrown: false,
-                vines: false,
-                can_be_cold: true,
-                replace_with_blackstone: false,
-                weight: 1.0,
-            }],
-            StructureKeys::RuinedPortalMountain => &[
-                Self {
-                    placement: VerticalPlacement::InMountain,
-                    air_pocket_probability: 1.0,
-                    mossiness: 0.2,
-                    overgrown: false,
-                    vines: false,
-                    can_be_cold: true,
-                    replace_with_blackstone: false,
-                    weight: 0.5,
-                },
-                Self {
-                    placement: VerticalPlacement::OnLandSurface,
-                    air_pocket_probability: 0.0,
-                    mossiness: 0.2,
-                    overgrown: false,
-                    vines: false,
-                    can_be_cold: true,
-                    replace_with_blackstone: false,
-                    weight: 0.5,
-                },
-            ],
-            _ => &[
-                Self {
-                    placement: VerticalPlacement::Underground,
-                    air_pocket_probability: 1.0,
-                    mossiness: 0.2,
-                    overgrown: false,
-                    vines: false,
-                    can_be_cold: true,
-                    replace_with_blackstone: false,
-                    weight: 0.5,
-                },
-                Self {
-                    placement: VerticalPlacement::OnLandSurface,
-                    air_pocket_probability: 0.0,
-                    mossiness: 0.2,
-                    overgrown: false,
-                    vines: false,
-                    can_be_cold: true,
-                    replace_with_blackstone: false,
-                    weight: 0.5,
-                },
-            ],
-        }
-    }
-}
 
 fn sample(random: &mut RandomGenerator, limit: f32) -> bool {
     if limit == 0.0 {
@@ -287,7 +154,7 @@ pub struct RuinedPortalProperties {
 }
 
 pub struct RuinedPortalGenerator {
-    pub variant: StructureKeys,
+    pub setups: &'static [RuinedPortalSetup],
 }
 
 impl StructureGenerator for RuinedPortalGenerator {
@@ -295,14 +162,15 @@ impl StructureGenerator for RuinedPortalGenerator {
         &self,
         mut context: StructureGeneratorContext<'_>,
     ) -> Option<StructurePosition> {
-        let setups = RuinedPortalSetup::setups_for_variant(self.variant);
+        let setups = self.setups;
+        let first = *setups.first()?;
         let chosen_setup = if setups.len() > 1 {
             let mut total = 0.0;
             for s in setups {
                 total += s.weight;
             }
             let mut pick = context.random.next_f32();
-            let mut chosen = setups[0];
+            let mut chosen = first;
             for s in setups {
                 pick -= s.weight / total;
                 if pick < 0.0 {
@@ -312,7 +180,7 @@ impl StructureGenerator for RuinedPortalGenerator {
             }
             chosen
         } else {
-            setups[0]
+            first
         };
 
         let air_pocket = sample(&mut context.random, chosen_setup.air_pocket_probability);
@@ -570,7 +438,10 @@ impl RuinedPortalPiece {
         let max_adj = (8 - average_width / 2).max(1);
         let distance_adjustment = random.next_bounded_i32(max_adj);
 
-        let heightmap = self.vertical_placement.get_heightmap_type();
+        let heightmap = match self.vertical_placement {
+            VerticalPlacement::OnOceanFloor => HeightMap::OceanFloorWg,
+            _ => HeightMap::WorldSurfaceWg,
+        };
 
         for x in (center_x - max_distance)..=(center_x + max_distance) {
             for z in (center_z - max_distance)..=(center_z + max_distance) {
