@@ -79,6 +79,14 @@ pub fn install_armor_wear_hook(hook: ArmorWearHook) -> bool {
     ARMOR_WEAR_HOOK.set(hook).is_ok()
 }
 
+type DeathTickHook = fn(&dyn EntityBase, u8);
+static DEATH_TICK_HOOK: std::sync::OnceLock<DeathTickHook> = std::sync::OnceLock::new();
+
+/// Observe the native death animation counter before entity removal.
+pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
+    DEATH_TICK_HOOK.set(hook).is_ok()
+}
+
 #[derive(Clone, Copy)]
 struct LastHurtByMob {
     uuid: Uuid,
@@ -5302,6 +5310,11 @@ impl EntityBase for LivingEntity {
                 // Players remain part of the world until their client requests a
                 // respawn. Removing one here breaks reconnecting while dead.
                 return;
+            }
+            if !self.entity.is_removed()
+                && let Some(hook) = DEATH_TICK_HOOK.get()
+            {
+                hook(caller, time);
             }
             // Vanilla `LivingEntity.tickDeath` sends the POOF (60) particle event
             // once the death animation finished; the death event (3) was already

@@ -30,10 +30,31 @@ impl ClientPacket for CChunksBiomes<'_> {
     ) -> Result<(), crate::ser::WritingError> {
         write.write_var_int(&VarInt(self.chunks.len() as i32))?;
         for chunk in self.chunks {
-            write.write_i32_be(chunk.chunk_x)?;
+            // Vanilla ChunkPos packs Z in the high 32 bits and X in the low 32.
             write.write_i32_be(chunk.chunk_z)?;
+            write.write_i32_be(chunk.chunk_x)?;
+            write.write_var_int(&VarInt(chunk.data.len() as i32))?;
             write.write_slice(chunk.data)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_packed_chunk_position_and_length_prefixed_payload() {
+        let entries = [ChunkBiomeEntry {
+            chunk_x: -2,
+            chunk_z: 3,
+            data: &[0, 42],
+        }];
+        let mut bytes = Vec::new();
+        CChunksBiomes::new(&entries)
+            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .unwrap();
+        assert_eq!(bytes, [1, 0, 0, 0, 3, 255, 255, 255, 254, 2, 0, 42]);
     }
 }
