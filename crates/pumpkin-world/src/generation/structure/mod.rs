@@ -1,13 +1,16 @@
 use pumpkin_data::{
+    noise_settings::NoiseSettings,
     structures::{Structure, StructureKeys, StructureType},
     tag::{RegistryKey, get_tag_ids},
 };
+use pumpkin_util::math::position::BlockPos;
 
 use crate::{
     ProtoChunk,
     biome::BiomeSupplier,
     generation::{
         biome_coords,
+        generator::WorldGenerator,
         noise::router::multi_noise_sampler::MultiNoiseSampler,
         structure::structures::{
             StructureGenerator, StructureGeneratorContext, StructurePosition,
@@ -38,6 +41,48 @@ pub mod placement;
 pub mod shiftable_piece;
 pub mod structures;
 pub mod template;
+
+/// Generates the start requested by /place structure, bypassing placement and biome checks.
+#[must_use]
+pub fn generate_command_structure(
+    key: &StructureKeys,
+    structure: &Structure,
+    generator: &WorldGenerator,
+    pos: BlockPos,
+) -> Option<StructurePosition> {
+    let dimension = generator.dimension();
+    let (settings, mut height_sampler) = match generator {
+        WorldGenerator::Noise(noise) => (
+            noise.settings,
+            Some(height_sampler::NoiseHeightSampler::new(noise)),
+        ),
+        _ => (NoiseSettings::from_dimension(dimension), None),
+    };
+    let shape = settings.shape.trim_height(
+        dimension.min_y as i8,
+        (dimension.min_y + dimension.height) as u16,
+    );
+    let seed = generator.seed() as i64;
+    let chunk_x = pos.0.x >> 4;
+    let chunk_z = pos.0.z >> 4;
+    generate_structure_position(
+        key,
+        structure,
+        StructureGeneratorContext {
+            seed,
+            chunk_x,
+            chunk_z,
+            random: create_chunk_random(seed, chunk_x, chunk_z),
+            sea_level: settings.sea_level,
+            min_y: (shape.min_y as i32).max(dimension.min_y),
+            height: shape.height.min(dimension.height as u16),
+            height_sampler: height_sampler
+                .as_mut()
+                .map(|sampler| sampler as &mut dyn structures::HeightSampler),
+            structure_key: Some(*key),
+        },
+    )
+}
 
 /// Creates a structure position by dispatching to the appropriate generator.
 /// Does NOT perform biome validation — callers that require it should add
@@ -309,4 +354,72 @@ pub fn lazily_generate_structure(
         let biome = biome_supplier.biome(biome_x, biome_y, biome_z, multi_noise_sampler);
         biomes.contains(&(biome.id as u16))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generation::{Seed, generator::VanillaGenerator};
+    use pumpkin_data::dimension::Dimension;
+
+    #[test]
+    fn command_fortress_start_matches_natural_generation() {
+        let seed = 20_261_120;
+        let generator = WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_settings(
+            Seed(seed as u64),
+            Dimension::THE_NETHER,
+            None,
+        )));
+        let key = StructureKeys::Fortress;
+        let structure = Structure::get(&key);
+        let command =
+            generate_command_structure(&key, structure, &generator, BlockPos::new(1074, 64, 258))
+                .unwrap();
+        let same_chunk =
+            generate_command_structure(&key, structure, &generator, BlockPos::new(1087, 90, 271))
+                .unwrap();
+        let WorldGenerator::Noise(noise) = &generator else {
+            unreachable!()
+        };
+        let chunk = ProtoChunk::new(67, 16, &generator);
+        let mut sampler = height_sampler::NoiseHeightSampler::new(noise);
+        let mut multi_noise = MultiNoiseSampler::generate(&noise.base_router.multi_noise);
+        let natural = lazily_generate_structure(
+            &key,
+            structure,
+            StructureGeneratorContext {
+                seed,
+                chunk_x: chunk.x,
+                chunk_z: chunk.z,
+                random: create_chunk_random(seed, chunk.x, chunk.z),
+                sea_level: noise.settings.sea_level,
+                min_y: (chunk.generation_bottom_y() as i32).max(chunk.bottom_y() as i32),
+                height: chunk.generation_height().min(chunk.height()),
+                height_sampler: Some(&mut sampler),
+                structure_key: Some(key),
+            },
+            &noise.biome_supplier,
+            &mut multi_noise,
+        )
+        .unwrap();
+        let layout = |position: &StructurePosition| {
+            let collector = position.collector.lock().unwrap();
+            collector
+                .pieces
+                .iter()
+                .map(|piece| {
+                    (
+                        piece.as_any().type_id(),
+                        piece.bounding_box(),
+                        piece.get_structure_piece().facing,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = layout(&natural);
+        assert!(!expected.is_empty());
+        assert_eq!(command.start_pos, natural.start_pos);
+        assert_eq!(layout(&command), expected);
+        assert_eq!(layout(&same_chunk), expected);
+    }
 }

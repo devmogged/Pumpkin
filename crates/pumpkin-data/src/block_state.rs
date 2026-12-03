@@ -117,6 +117,30 @@ impl PartialEq for BlockState {
 impl Eq for BlockState {}
 
 impl BlockState {
+    /// Override individual native predicates without changing collision or other state flags.
+    pub fn set_physics_predicates(
+        &mut self,
+        solid: Option<bool>,
+        conductor: Option<bool>,
+        solid_render: Option<bool>,
+        can_occlude: Option<bool>,
+    ) {
+        for (flag, value) in [
+            (IS_SOLID, solid),
+            (IS_SOLID_BLOCK, conductor),
+            (IS_SOLID_RENDER, solid_render),
+            (CAN_OCCLUDE, can_occlude),
+        ] {
+            if let Some(enabled) = value {
+                if enabled {
+                    self.state_flags |= flag;
+                } else {
+                    self.state_flags &= !flag;
+                }
+            }
+        }
+    }
+
     pub(crate) const fn copy_material(&mut self, template: &Self) {
         self.instrument = template.instrument;
         self.hardness = template.hardness;
