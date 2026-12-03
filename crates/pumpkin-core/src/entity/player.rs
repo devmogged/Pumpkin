@@ -7707,9 +7707,15 @@ impl Player {
         };
         // Logical mounts use server-controlled movement even when their vanilla carrier
         // cannot implement PlayerRideableJumping.
+        let passengers = vehicle
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if (0..=100).contains(&jump_scale)
-            && vehicle.get_entity().passengers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                .first().is_some_and(|rider| rider.get_entity().entity_id == self.entity_id())
+            && passengers
+                .first()
+                .is_some_and(|rider| rider.get_entity().entity_id == self.entity_id())
         {
             self.pending_riding_jump.store(Some((
                 vehicle.get_entity().entity_id,
@@ -7717,6 +7723,7 @@ impl Player {
                 jump_scale,
             )));
         }
+        drop(passengers);
         if vehicle
             .get_controlling_passenger()
             .is_none_or(|rider| rider.get_entity().entity_id != self.entity_id())
