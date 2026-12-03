@@ -41,6 +41,7 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
 }
 
 /// Build chat hover data using the same client-visible stack as packet encoding.
+#[must_use]
 pub fn item_hover_event(stack: &ItemStack, count: i32) -> pumpkin_util::text::hover::HoverEvent {
     use pumpkin_util::text::hover::{HoverEvent, ItemComponents};
 
