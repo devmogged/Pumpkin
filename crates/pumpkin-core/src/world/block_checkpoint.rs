@@ -50,6 +50,59 @@ impl BlockCellChange {
 }
 
 impl World {
+    /// Pin every distinct loaded cell under a single mutation fence.
+    /// The operation must settle its decision before releasing the fence.
+    pub fn with_block_checkpoints<T>(
+        &self,
+        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        positions: &[BlockPos],
+        operation: impl FnOnce(&mut [BlockCellCheckpoint<'_>]) -> T,
+    ) -> Option<(T, Vec<BlockCellChange>)> {
+        if positions.is_empty()
+            || positions.iter().enumerate().any(|(index, position)| {
+                !self.is_in_build_limit(*position) || positions[..index].contains(position)
+            })
+        {
+            return None;
+        }
+        let _gate = self.block_checkpoint_gate.try_write().ok()?;
+        // Keep the loaded map entries pinned; use nonblocking reads because
+        // several cells can occupy the same map shard.
+        let chunks = positions
+            .iter()
+            .map(|position| {
+                self.level
+                    .loaded_chunks
+                    .try_get(&position.chunk_position())
+                    .try_unwrap()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut checkpoints = positions
+            .iter()
+            .zip(&chunks)
+            .map(|(&position, chunk)| BlockCellCheckpoint {
+                world: self,
+                chunk: chunk.value(),
+                position,
+                transition: None,
+            })
+            .collect::<Vec<_>>();
+        let result = operation(&mut checkpoints);
+        let changes = checkpoints
+            .into_iter()
+            .filter_map(|checkpoint| {
+                checkpoint
+                    .transition
+                    .map(|(before, after)| BlockCellChange {
+                        position: checkpoint.position,
+                        before,
+                        after,
+                    })
+            })
+            .collect();
+        Some((result, changes))
+    }
+
     pub(super) fn block_mutation(&self) -> RwLockReadGuard<'_, ()> {
         self.block_checkpoint_gate
             .read()

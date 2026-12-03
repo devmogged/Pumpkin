@@ -8488,6 +8488,7 @@ impl World {
     ) -> Option<(BlockStateId, u64, NbtCompound)> {
         use crate::block::entities::content::ContentBlockEntity;
         let entity = self.get_block_entity(pos)?;
+        let _mutation = self.block_mutation();
         let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_pos, |chunk| {
