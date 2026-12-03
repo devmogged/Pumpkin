@@ -99,6 +99,20 @@ pub fn install_player_pre_attack_hook(hook: PlayerPreAttackHook) -> bool {
     PRE_ATTACK_HOOK.set(hook).is_ok()
 }
 
+type PlayerPreDamageHook = fn(&Player, &DamageType) -> bool;
+static PRE_DAMAGE_HOOK: OnceLock<PlayerPreDamageHook> = OnceLock::new();
+
+/// Install a synchronous player damage veto. True rejects the hit before damage processing.
+pub fn install_player_pre_damage_hook(hook: PlayerPreDamageHook) -> bool {
+    PRE_DAMAGE_HOOK.set(hook).is_ok()
+}
+
+pub(super) fn player_damage_vetoed(player: &Player, damage_type: &DamageType) -> bool {
+    PRE_DAMAGE_HOOK
+        .get()
+        .is_some_and(|hook| hook(player, damage_type))
+}
+
 #[derive(Clone, Debug)]
 pub enum CustomScoreboard {
     Java(Scoreboard),
@@ -5821,6 +5835,9 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        if player_damage_vetoed(self, &damage_type) {
+            return false;
+        }
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
         if !self.has_client_loaded() {
             return false;
@@ -5859,8 +5876,14 @@ impl Player {
         if amount == 0.0 {
             return false;
         }
-        self.living_entity
-            .damage_with_context(caller, amount, damage_type, position, source, cause)
+        self.living_entity.damage_after_player_veto(
+            caller,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        )
     }
 
     pub fn damage_generic(&self, amount: f32) -> bool {
@@ -10526,6 +10549,159 @@ mod tests {
         nbt.put("RootVehicle", NbtTag::Compound(root_vehicle));
 
         assert_eq!(read_root_vehicle(&nbt), Some(expected));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn global_damage_veto_preserves_previous_hit_and_persistent_effect()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{Player, install_player_pre_damage_hook};
+        use crate::{
+            data::VanillaData,
+            entity::effect::{register_custom_effect, resolve_status_effect},
+            net::{ClientPlatform, GameProfile, PlayerConfig},
+        };
+        use arc_swap::ArcSwap;
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_data::{
+            damage::DamageType,
+            data_component_impl::EquipmentSlot,
+            effect::{MobEffectCategory, StatusEffect},
+            item::Item,
+            item_stack::ItemStack,
+            potion::Effect,
+        };
+        use pumpkin_util::GameMode;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        const KEY: &str = "fixture:global_damage_veto";
+        static OBSERVED: std::sync::Mutex<Vec<(DamageType, Option<DamageType>)>> =
+            std::sync::Mutex::new(Vec::new());
+        let effect_type = register_custom_effect(StatusEffect {
+            minecraft_name: KEY,
+            id: 0,
+            category: MobEffectCategory::Beneficial,
+            color: 0x48f542,
+            translation_key: "effect.fixture.global_damage_veto",
+            attribute_modifiers: &[],
+            instantaneous: false,
+            apply_sound: None,
+            fade_in_ticks: 0,
+            fade_out_ticks: 0,
+            fade_out_threshold_ticks: 0,
+        })
+        .ok_or("effect registration failed")?;
+        assert!(install_player_pre_damage_hook(|player, incoming| {
+            if player.gameprofile.name == "DamageVetoTest" {
+                OBSERVED
+                    .lock()
+                    .unwrap()
+                    .push((*incoming, player.living_entity.get_last_damage_type()));
+            }
+            resolve_status_effect(KEY).is_some_and(|effect| player.has_effect(effect))
+        }));
+        let directory = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: directory
+                .path()
+                .join("world")
+                .to_string_lossy()
+                .into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let server = Server::new(
+            basic,
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let id = Uuid::new_v4();
+        let make_player = || {
+            let player = Player::new(
+                Arc::new(ClientPlatform::simulated_player(false)),
+                GameProfile {
+                    id,
+                    name: "DamageVetoTest".into(),
+                    properties: ArcSwap::from_pointee(vec![]),
+                    profile_actions: None,
+                },
+                PlayerConfig::default(),
+                &world,
+                GameMode::Survival,
+            );
+            player.set_client_loaded(true);
+            player
+        };
+        let player = make_player();
+        let living = &player.living_entity;
+        assert_eq!(living.get_last_damage_type(), None);
+        assert!(player.damage(&player, 2.0, DamageType::LIGHTNING_BOLT));
+        assert_eq!(
+            living.get_last_damage_type(),
+            Some(DamageType::LIGHTNING_BOLT)
+        );
+        assert!(player.add_effect(Effect {
+            effect_type,
+            duration: 80,
+            amplifier: 0,
+            ambient: false,
+            show_particles: false,
+            show_icon: false,
+            blend: false,
+        }));
+        living.entity_equipment.lock().unwrap().put(
+            &EquipmentSlot::CHEST,
+            ItemStack::new(1, &Item::DIAMOND_CHESTPLATE),
+        );
+        let health = living.health.load();
+        let cooldown = living.hurt_cooldown.load(Relaxed);
+        assert!(!player.damage(&player, 10.0, DamageType::GENERIC));
+        assert_eq!(living.health.load(), health);
+        assert_eq!(living.hurt_cooldown.load(Relaxed), cooldown);
+        assert_eq!(
+            living
+                .entity_equipment
+                .lock()
+                .unwrap()
+                .get(&EquipmentSlot::CHEST)
+                .get_damage(),
+            0
+        );
+        assert_eq!(
+            living.get_last_damage_type(),
+            Some(DamageType::LIGHTNING_BOLT)
+        );
+        assert_eq!(
+            OBSERVED.lock().unwrap().as_slice(),
+            &[
+                (DamageType::LIGHTNING_BOLT, None),
+                (DamageType::GENERIC, Some(DamageType::LIGHTNING_BOLT)),
+            ]
+        );
+        living.entity_equipment.lock().unwrap().clear();
+        assert!(!player.damage_generic(10.0));
+        assert_eq!(living.health.load(), health);
+        world.level_time.lock().unwrap().world_age += 41;
+        assert_eq!(living.get_last_damage_type(), None);
+
+        let mut nbt = NbtCompound::new();
+        living.write_living_nbt(&mut nbt);
+        let restored = make_player();
+        restored.living_entity.read_living_nbt_non_mut(&nbt);
+        assert!(restored.has_effect(effect_type));
+        assert!(!restored.damage(&restored, 10.0, DamageType::GENERIC));
+        assert!(restored.remove_effect(effect_type));
+        restored.living_entity.hurt_cooldown.store(0, Relaxed);
+        assert!(restored.damage(&restored, 2.0, DamageType::GENERIC));
+        assert_eq!(
+            restored.living_entity.get_last_damage_type(),
+            Some(DamageType::GENERIC)
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
