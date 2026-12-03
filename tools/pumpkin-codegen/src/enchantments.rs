@@ -1733,14 +1733,21 @@ pub fn build() -> TokenStream {
             }
 
             pub fn can_enchant(&self, item: &'static Item) -> bool {
-                self.supported_items.1.contains(&item.id)
+                crate::tag_overlay::enchantment_admits(
+                    self.name,
+                    &item.identifier(),
+                    false,
+                    crate::tag_overlay::item_tag_contains(self.supported_items.2, item.id),
+                )
             }
             pub fn is_primary_item(&self, item: &'static Item) -> bool {
-                if let Some(primary) = self.primary_items {
-                    primary.1.contains(&item.id)
-                } else {
-                    self.can_enchant(item)
-                }
+                let primary = self.primary_items.unwrap_or(self.supported_items);
+                crate::tag_overlay::enchantment_admits(
+                    self.name,
+                    &item.identifier(),
+                    true,
+                    crate::tag_overlay::item_tag_contains(primary.2, item.id),
+                )
             }
             pub fn are_compatible(&self, other: &'static Enchantment) -> bool {
                 if self == other {

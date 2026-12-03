@@ -1,9 +1,10 @@
 use std::any::Any;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
-use pumpkin_data::data_component_impl::EnchantableImpl;
+use pumpkin_data::data_component_impl::{EnchantableImpl, StoredEnchantmentsImpl};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::screen::WindowType;
@@ -196,7 +197,7 @@ impl EnchantingTableScreenHandler {
         let mut available = Vec::new();
         for enchant in Enchantment::all() {
             if enchant.has_tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE)
-                && enchant.can_enchant(item.item)
+                && (item.item == &Item::BOOK || enchant.is_primary_item(item.item))
             {
                 for l in (1..=enchant.max_level).rev() {
                     if enchant_level >= enchant.min_cost.calculate(l)
@@ -261,6 +262,10 @@ impl EnchantingTableScreenHandler {
             }
         }
 
+        if item.item == &Item::BOOK && result.len() > 1 {
+            let index = random.next_bounded_i32(result.len() as i32) as usize;
+            result.remove(index);
+        }
         result
     }
 
@@ -375,8 +380,15 @@ impl ScreenHandler for EnchantingTableScreenHandler {
             self.inventory.set_stack(1, lapis_stack);
         }
 
-        for (enchant, level) in enchantments {
-            item_stack.add_enchantment(enchant, level as u16);
+        if item_stack.item == &Item::BOOK {
+            item_stack.item = &Item::ENCHANTED_BOOK;
+            item_stack.set_data_component(StoredEnchantmentsImpl {
+                enchantment: Cow::Owned(enchantments),
+            });
+        } else {
+            for (enchant, level) in enchantments {
+                item_stack.add_enchantment(enchant, level as u16);
+            }
         }
         self.inventory.set_stack(0, item_stack);
 
@@ -462,6 +474,42 @@ impl ScreenHandler for EnchantingTableScreenHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enchanting_table_requires_primary_admission() {
+        static TOOL: Item = Item {
+            id: u16::MAX,
+            registry_key: "test:enchanting_table_tool",
+            crafting_remainder: None,
+            components: Item::DIAMOND_SWORD.components,
+        };
+        let stack = ItemStack::new(1, &TOOL);
+        let sharpness = &Enchantment::SHARPNESS;
+        pumpkin_data::tag_overlay::add_enchantment_support(
+            sharpness.name.into(),
+            TOOL.registry_key.into(),
+            false,
+        );
+        assert!(sharpness.can_enchant(&TOOL));
+        let enchantments = EnchantingTableScreenHandler::get_enchantment_list(
+            &mut LegacyRand::from_seed(42),
+            &stack,
+            15,
+        );
+        assert!(enchantments.is_empty());
+        pumpkin_data::tag_overlay::add_enchantment_support(
+            sharpness.name.into(),
+            TOOL.registry_key.into(),
+            true,
+        );
+        let enchantments = EnchantingTableScreenHandler::get_enchantment_list(
+            &mut LegacyRand::from_seed(42),
+            &stack,
+            15,
+        );
+        assert_eq!(enchantments.len(), 1);
+        assert_eq!(enchantments[0].0.id, sharpness.id);
+    }
 
     #[test]
     fn lapis_slot_only_accepts_lapis_lazuli() {

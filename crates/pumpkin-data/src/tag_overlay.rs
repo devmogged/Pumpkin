@@ -19,6 +19,34 @@ struct Overlay {
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static EXTRA: RwLock<Option<Overlay>> = RwLock::new(None);
 static ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
+static ENCHANTMENT_SUPPORT: RwLock<Option<HashMap<String, HashMap<String, bool>>>> =
+    RwLock::new(None);
+
+/// Adds admission for an item, without altering any other enchantment or item tag.
+pub fn add_enchantment_support(enchantment: String, item: String, primary: bool) {
+    let mut support = ENCHANTMENT_SUPPORT
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    support
+        .get_or_insert_with(HashMap::new)
+        .entry(enchantment)
+        .or_default()
+        .entry(item)
+        .and_modify(|existing| *existing |= primary)
+        .or_insert(primary);
+}
+
+/// Combines the resolved holder set with additive native item admission.
+#[must_use]
+pub fn enchantment_admits(enchantment: &str, item: &str, primary: bool, base: bool) -> bool {
+    base || ENCHANTMENT_SUPPORT
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|support| support.get(enchantment))
+        .and_then(|items| items.get(item))
+        .is_some_and(|is_primary| !primary || *is_primary)
+}
 
 /// Publishes complete item tag memberships, including empty and replaced tags.
 pub fn set_item_tags(tags: Option<HashMap<String, Vec<u16>>>) {
@@ -154,4 +182,63 @@ pub fn block_tag_ids(tag: &str) -> Option<Vec<u16>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .and_then(|overlay| overlay.block_tags.get(tag).cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enchantment_admission_uses_effective_item_tags() {
+        use crate::{Enchantment, item::Item, tag::get_latest_map};
+
+        static TOOL: Item = Item {
+            id: u16::MAX,
+            registry_key: "test:tagged_tool",
+            crafting_remainder: None,
+            components: &[],
+        };
+        let sharpness = &Enchantment::SHARPNESS;
+        assert!(!sharpness.can_enchant(&TOOL));
+        let mut tags: HashMap<_, _> = get_latest_map(RegistryKey::Item)
+            .entries()
+            .map(|(name, tag)| {
+                let mut ids = tag.1.to_vec();
+                ids.sort_unstable();
+                ((*name).to_owned(), ids)
+            })
+            .collect();
+        tags.entry(sharpness.supported_items.2.to_owned())
+            .or_default()
+            .push(TOOL.id);
+        set_item_tags(Some(tags));
+        struct ResetTags;
+        impl Drop for ResetTags {
+            fn drop(&mut self) {
+                set_item_tags(None);
+            }
+        }
+        let _reset = ResetTags;
+        assert!(sharpness.can_enchant(&TOOL));
+        assert!(!sharpness.is_primary_item(&TOOL));
+        add_enchantment_support(sharpness.name.into(), TOOL.registry_key.into(), true);
+        assert!(sharpness.is_primary_item(&TOOL));
+        assert!(!Enchantment::MENDING.can_enchant(&TOOL));
+    }
+
+    #[test]
+    fn additive_enchantment_admission_is_scoped_and_monotonic() {
+        let enchantment = "test:admission";
+        let item = "test:tool";
+        assert!(!enchantment_admits(enchantment, item, false, false));
+        assert!(enchantment_admits(enchantment, item, true, true));
+        add_enchantment_support(enchantment.into(), item.into(), false);
+        assert!(enchantment_admits(enchantment, item, false, false));
+        assert!(!enchantment_admits(enchantment, item, true, false));
+        assert!(!enchantment_admits("test:other", item, false, false));
+        assert!(!enchantment_admits(enchantment, "test:other", false, false));
+        add_enchantment_support(enchantment.into(), item.into(), true);
+        add_enchantment_support(enchantment.into(), item.into(), false);
+        assert!(enchantment_admits(enchantment, item, true, false));
+    }
 }
