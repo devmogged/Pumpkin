@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, RwLock, Weak};
 use uuid::Uuid;
 
 use pumpkin_data::Enchantment;
@@ -53,6 +53,91 @@ pub use data::{
 };
 pub use gossip::GossipContainer;
 pub use reputation::ReputationEventType;
+
+use crate::data::datapack::trade_loader::{
+    DynamicTradeModifier, DynamicVillagerTrade, DynamicVillagerTradeItem, DynamicVillagerTradeSet,
+};
+
+/// Fixed item offer registered before worlds load. Resolve IDs at generation time,
+/// after custom item registration has finalized.
+#[derive(PartialEq)]
+pub struct RegisteredVillagerTrade {
+    pub profession: VillagerProfession,
+    pub level: i32,
+    pub cost: String,
+    pub result: String,
+    pub cost_count: u8,
+    pub result_count: u8,
+    pub max_uses: i32,
+    pub xp: i32,
+    pub price_multiplier: f32,
+}
+
+static REGISTERED_TRADES: LazyLock<RwLock<Vec<RegisteredVillagerTrade>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn register_villager_trades(trades: Vec<RegisteredVillagerTrade>) {
+    let mut registered = REGISTERED_TRADES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for trade in trades {
+        if !registered.contains(&trade) {
+            registered.push(trade);
+        }
+    }
+}
+
+impl RegisteredVillagerTrade {
+    fn resolve(&self) -> Option<DynamicVillagerTrade> {
+        let cost = Item::from_registry_key(&self.cost)?;
+        let result = Item::from_registry_key(&self.result)?;
+        if cost == &Item::AIR
+            || result == &Item::AIR
+            || !(1..=ItemStack::new(1, cost).get_max_stack_size()).contains(&self.cost_count)
+            || !(1..=ItemStack::new(1, result).get_max_stack_size()).contains(&self.result_count)
+            || self.max_uses <= 0
+            || self.xp < 0
+            || !self.price_multiplier.is_finite()
+            || self.price_multiplier < 0.0
+        {
+            return None;
+        }
+        Some(DynamicVillagerTrade {
+            wants: DynamicVillagerTradeItem {
+                item: cost,
+                count: i32::from(self.cost_count),
+            },
+            wants_b: None,
+            gives: DynamicVillagerTradeItem {
+                item: result,
+                count: i32::from(self.result_count),
+            },
+            max_uses: self.max_uses,
+            xp: self.xp,
+            price_multiplier: self.price_multiplier,
+            modifier: DynamicTradeModifier::None,
+            allowed_types: Vec::new(),
+        })
+    }
+}
+
+fn append_registered_trades(
+    set: &mut DynamicVillagerTradeSet,
+    profession: VillagerProfession,
+    level: i32,
+) {
+    for trade in REGISTERED_TRADES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|trade| trade.profession == profession && trade.level == level)
+        .filter_map(RegisteredVillagerTrade::resolve)
+    {
+        if !set.trades.contains(&trade) {
+            set.trades.push(trade);
+        }
+    }
+}
 
 pub(crate) fn trigger_trade_advancement(player: &Player) {
     player.trigger_advancement(
@@ -611,7 +696,6 @@ impl VillagerEntity {
 
     #[allow(clippy::too_many_lines)]
     pub fn add_trades(&self, profession: VillagerProfession, level: i32) {
-        use crate::data::datapack::trade_loader::{DynamicTradeModifier, DynamicVillagerTradeSet};
         use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
         use rand::seq::IndexedRandom;
         use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -641,9 +725,10 @@ impl VillagerEntity {
                     .map(DynamicVillagerTradeSet::from)
             });
 
-        if let Some(trade_set) = trade_set {
+        if let Some(mut trade_set) = trade_set {
+            append_registered_trades(&mut trade_set, profession, level);
             let mut rng = StdRng::from_rng(&mut rand::rng());
-            let mut remaining_trades = trade_set.trades.clone();
+            let mut remaining_trades = trade_set.trades;
             let mut added = 0;
             while added < trade_set.amount && !remaining_trades.is_empty() {
                 let index = rng.random_range(0..remaining_trades.len());
@@ -2157,6 +2242,98 @@ mod tests {
     use pumpkin_util::version::JavaMinecraftVersion;
 
     use super::*;
+
+    #[tokio::test]
+    async fn registered_trade_is_sampled_once_on_level_up_and_survives_nbt_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world;
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let trade = || RegisteredVillagerTrade {
+            profession: VillagerProfession::Mason,
+            level: 3,
+            cost: "minecraft:emerald".to_owned(),
+            result: "minecraft:paper".to_owned(),
+            cost_count: 3,
+            result_count: 2,
+            max_uses: 16,
+            xp: 10,
+            price_multiplier: 0.05,
+        };
+        register_villager_trades(vec![trade(), trade()]);
+        let mut pool =
+            DynamicVillagerTradeSet::from(VillagerProfession::Mason.trade_set(3).unwrap());
+        let native_count = pool.trades.len();
+        let amount = pool.amount;
+        append_registered_trades(&mut pool, VillagerProfession::Mason, 3);
+        assert_eq!(pool.trades.len(), native_count + 1);
+        assert_eq!(pool.amount, amount);
+        let mut other_pool =
+            DynamicVillagerTradeSet::from(VillagerProfession::Mason.trade_set(2).unwrap());
+        let other_count = other_pool.trades.len();
+        append_registered_trades(&mut other_pool, VillagerProfession::Mason, 2);
+        assert_eq!(other_pool.trades.len(), other_count);
+
+        let new_villager = || {
+            VillagerEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::VILLAGER,
+            ))
+        };
+        let mut sampled = None;
+        // The native pool samples without replacement; the added offer is eligible,
+        // not guaranteed. Try independent villagers to exercise the real career path.
+        for _ in 0..128 {
+            let villager = new_villager();
+            villager.set_villager_data(VillagerData::new(
+                VillagerType::Plains,
+                VillagerProfession::Mason,
+                2,
+            ));
+            villager.generate_trades(VillagerProfession::Mason, 2);
+            let before = villager.offers.lock().unwrap().len();
+            villager
+                .xp
+                .store(get_max_xp_per_level(2), Ordering::Relaxed);
+            assert!(villager.advance_merchant_career_if_eligible());
+            let offers = villager.offers.lock().unwrap();
+            assert_eq!(offers.len(), before + amount as usize);
+            let count = offers
+                .iter()
+                .filter(|offer| offer.output.0.item == &Item::PAPER)
+                .count();
+            assert!(count <= 1);
+            if count == 1 {
+                drop(offers);
+                sampled = Some(villager);
+                break;
+            }
+        }
+        let villager = sampled.expect("registered trade must be eligible at level three");
+        let mut saved = NbtCompound::new();
+        villager.mob_write_nbt(&mut saved);
+        let restored = new_villager();
+        restored.mob_read_nbt(&saved);
+        assert!(!restored.advance_merchant_career_if_eligible());
+        let offers = restored.offers.lock().unwrap();
+        assert_eq!(offers.len(), villager.offers.lock().unwrap().len());
+        let mut custom = offers
+            .iter()
+            .filter(|offer| offer.output.0.item == &Item::PAPER);
+        let offer = custom.next().expect("saved registered offer");
+        assert!(custom.next().is_none());
+        assert_eq!(offer.base_cost_a.0.item_count, 3);
+        assert_eq!(offer.output.0.item_count, 2);
+        assert_eq!(offer.max_uses, 16);
+        assert_eq!(offer.xp, 10);
+        drop(offers);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn villager_data_metadata_uses_the_villager_tracker_slot() {
