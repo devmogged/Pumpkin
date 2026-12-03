@@ -61,6 +61,7 @@ fn custom_luminance_is_per_state_and_survives_registry_reopen()
         physical: Block::STONE.default_state,
         luminance: Some(14),
         face_support: None,
+        predicates: super::StatePredicates::default(),
         water_fill: None,
         random_ticks: false,
         carrier: Block::NOTE_BLOCK.default_state.id,
@@ -94,12 +95,26 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
         .properties
         .insert("variant".into(), "a".into());
     block.states[0].face_support = Some(1 << 3);
+    block.states[0].predicates = super::StatePredicates {
+        piston: Some(crate::block_state::PistonBehavior::Destroy),
+        opacity: Some(15),
+        solid: Some(true),
+        conductor: Some(false),
+        solid_render: Some(true),
+        can_occlude: Some(true),
+    };
     block.states[0].water_fill = Some(false);
     block.states.push(StateDefinition {
         properties: [("variant".into(), "b".into())].into(),
         physical: Block::STONE.default_state,
         luminance: None,
         face_support: Some(1 << 4),
+        predicates: super::StatePredicates {
+            opacity: Some(0),
+            solid_render: Some(false),
+            can_occlude: Some(false),
+            ..super::StatePredicates::default()
+        },
         water_fill: Some(true),
         random_ticks: false,
         carrier: Block::NOTE_BLOCK.default_state.id,
@@ -108,6 +123,26 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     });
     let registry = Registry::open(&file, &[block], &[])?;
     let block = registry.block("test:directional").ok_or("missing block")?;
+    let opaque = &block.states[0];
+    assert!(opaque.is_full_cube());
+    assert!(opaque.is_solid());
+    assert!(!opaque.is_solid_block());
+    assert!(opaque.is_solid_render());
+    assert!(opaque.can_occlude());
+    assert_eq!(opaque.opacity, 15);
+    assert_eq!(
+        opaque.piston_behavior,
+        crate::block_state::PistonBehavior::Destroy
+    );
+    let transparent = &block.states[1];
+    assert!(!transparent.is_solid_render());
+    assert!(!transparent.can_occlude());
+    assert_eq!(transparent.opacity, 0);
+    assert!(transparent.is_solid_block());
+    assert_eq!(
+        transparent.piston_behavior,
+        crate::block_state::PistonBehavior::Normal
+    );
     for (index, solid_face, allowed) in [
         (0, BlockDirection::South, false),
         (1, BlockDirection::West, true),
@@ -233,6 +268,7 @@ fn definition(name: &str) -> BlockDefinition {
             physical: Block::STONE.default_state,
             luminance: None,
             face_support: None,
+            predicates: super::StatePredicates::default(),
             water_fill: None,
             carrier: Block::NOTE_BLOCK.default_state.id,
             carrier_replacement: None,
@@ -261,6 +297,7 @@ fn pane_family_uses_physical_templates_not_wire_carriers() -> Result<(), Box<dyn
                 physical,
                 luminance: None,
                 face_support: None,
+                predicates: super::StatePredicates::default(),
                 water_fill: None,
                 random_ticks: false,
                 carrier: Block::NOTE_BLOCK.default_state.id,
@@ -347,6 +384,7 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
         physical: Block::STONE.default_state,
         luminance: None,
         face_support: None,
+        predicates: super::StatePredicates::default(),
         water_fill: None,
         carrier: Block::NOTE_BLOCK.default_state.id,
         random_ticks: false,

@@ -8,15 +8,14 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     BlockDirection, HeightMap,
     math::{block_box::BlockBox, position::BlockPos},
-    random::{
-        RandomDeriverImpl, RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand,
-    },
+    random::{RandomDeriverImpl, RandomGenerator, RandomImpl},
 };
 
 use crate::{
     ProtoChunk,
     generation::{
         positions::chunk_pos::{start_block_x, start_block_z},
+        proto_chunk::GenerationCache,
         structure::{
             piece::StructurePieceType,
             structures::{
@@ -77,18 +76,19 @@ impl DesertPyramidPiece {
         BlockState::from_id(props.to_state_id(&Block::SANDSTONE_STAIRS))
     }
 
-    fn adjust_height(&mut self, chunk: &ProtoChunk, random: &mut RandomGenerator) -> bool {
+    fn adjust_height(&mut self, cache: &dyn GenerationCache, random: &mut RandomGenerator) -> bool {
+        // Vanilla evaluates the random offset before checking the saved height.
+        let ground_offset = -(random.next_bounded_i32(3));
         if self.height_adjusted {
             return true;
         }
 
-        let ground_offset = -(random.next_bounded_i32(3));
         let bb = self.piece.bounding_box;
         let mut lowest = i32::MAX;
 
         for z in bb.min.z..=bb.max.z {
             for x in bb.min.x..=bb.max.x {
-                let y = chunk.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z);
+                let y = cache.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z);
                 lowest = lowest.min(y);
             }
         }
@@ -182,10 +182,12 @@ impl DesertPyramidPiece {
         potential_positions.push(sus_pos);
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn try_place_chest(
         &mut self,
         chunk: &mut ProtoChunk,
         bb: &BlockBox,
+        random: &mut RandomGenerator,
         index: usize,
         x: i32,
         y: i32,
@@ -195,17 +197,10 @@ impl DesertPyramidPiece {
             return;
         }
 
-        let world_pos = self.piece.offset_pos(x, y, z);
-        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(hash_block_pos(
-            world_pos.x,
-            world_pos.y,
-            world_pos.z,
-        ) as u64));
-
         if self.piece.add_chest(
             chunk,
             bb,
-            &mut random,
+            random,
             x,
             y,
             z,
@@ -530,10 +525,21 @@ impl StructurePieceBase for DesertPyramidPiece {
         &mut self.piece
     }
 
-    #[expect(clippy::too_many_lines)]
     fn place(
         &mut self,
         chunk: &mut ProtoChunk,
+        block_registry: &dyn crate::world::WorldPortalExt,
+        random: &mut RandomGenerator,
+        seed: i64,
+        chunk_box: &BlockBox,
+    ) {
+        self.place_in_cache(chunk, block_registry, random, seed, chunk_box);
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn place_in_cache(
+        &mut self,
+        cache: &mut dyn GenerationCache,
         _block_registry: &dyn crate::world::WorldPortalExt,
         random: &mut RandomGenerator,
         seed: i64,
@@ -541,10 +547,11 @@ impl StructurePieceBase for DesertPyramidPiece {
     ) {
         use pumpkin_util::random::xoroshiro128::Xoroshiro;
 
-        if !self.adjust_height(chunk, random) {
+        if !self.adjust_height(cache, random) {
             return;
         }
 
+        let chunk = cache.get_center_chunk_mut();
         let origin = self.piece.bounding_box.min;
         let mut level_random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed as u64));
         let splitter = level_random.next_splitter();
@@ -860,8 +867,9 @@ impl StructurePieceBase for DesertPyramidPiece {
         self.piece.add_block(chunk, chiseled, 10, -10, 13, bb);
         self.piece.add_block(chunk, cut, 10, -11, 13, bb);
 
-        for (index, x, z) in [(0, 10, 12), (1, 8, 10), (2, 10, 8), (3, 12, 10)] {
-            self.try_place_chest(chunk, bb, index, x, -11, z);
+        // Direction.Plane.HORIZONTAL iterates north, east, south, west.
+        for (index, x, z) in [(2, 10, 8), (3, 12, 10), (0, 10, 12), (1, 8, 10)] {
+            self.try_place_chest(chunk, bb, random, index, x, -11, z);
         }
 
         self.add_cellar(chunk, bb, &mut level_random);

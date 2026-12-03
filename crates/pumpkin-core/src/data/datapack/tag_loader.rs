@@ -3,11 +3,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::RwLock;
 
-use pumpkin_data::Block;
 use pumpkin_data::item::Item;
 use pumpkin_data::tag::{
     RegistryKey, get_item_tag_definition, get_latest_map, get_tag_ids, get_tag_references,
 };
+use pumpkin_data::{Block, BlockId};
 use serde::Deserialize;
 
 // Published together on every datapack load. Unlike the gameplay overlay,
@@ -112,7 +112,7 @@ pub fn load_tags_from_dir<S1: std::hash::BuildHasher + Default, S2: std::hash::B
 /// Hands the loaded block and item tag memberships to [`pumpkin_data::tag_overlay`].
 ///
 /// Only memberships beyond the generated vanilla tags go there.
-pub fn publish_overlay<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
+pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::BuildHasher>(
     tags: &HashMap<String, HashMap<String, DynamicTagEntry, S1>, S2>,
 ) {
     let registries: [(&str, RegistryKey, IdLookup); 2] = [
@@ -126,9 +126,12 @@ pub fn publish_overlay<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
     let mut memberships: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();
     let mut item_tags = None;
     let mut block_tags = HashMap::new();
+    let empty = HashMap::with_hasher(S1::default());
     for (category, key, lookup) in registries {
-        let Some(category_tags) = tags.get(category) else {
-            continue;
+        let category_tags = match tags.get(category) {
+            Some(tags) => tags,
+            None if key == RegistryKey::Block => &empty,
+            None => continue,
         };
         if key == RegistryKey::Item {
             item_tags = Some(HashMap::new());
@@ -196,6 +199,17 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
         return;
     }
     let entry = tags.get(name);
+    if key == RegistryKey::Block && is_mining_tag(name) {
+        resolve_mining_tag(
+            tags,
+            lookup,
+            name,
+            depth,
+            out,
+            pumpkin_data::content::mining_materials(),
+        );
+        return;
+    }
     if key == RegistryKey::Item {
         if !entry.is_some_and(|entry| entry.replace) {
             for value in get_item_tag_definition(name) {
@@ -227,6 +241,64 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
             resolve_tag(tags, key, lookup, nested, depth + 1, out);
         } else if let Some(id) = lookup(value) {
             out.push(id);
+        }
+    }
+}
+
+/// Tool membership is independent of a native block's structural tags.
+fn is_mining_tag(name: &str) -> bool {
+    let Some(name) = name.strip_prefix("minecraft:") else {
+        return false;
+    };
+    name.starts_with("mineable/")
+        || name.starts_with("needs_") && name.ends_with("_tool")
+        || name.starts_with("incorrect_for_") && name.ends_with("_tool")
+        || name.starts_with("shears_") && name.ends_with("_breaking_speed")
+        || matches!(name, "sword_efficient" | "sword_instantly_mines")
+}
+
+fn resolve_mining_tag<S: std::hash::BuildHasher>(
+    tags: &HashMap<String, DynamicTagEntry, S>,
+    lookup: impl Fn(&str) -> Option<u16> + Copy,
+    name: &str,
+    depth: u8,
+    out: &mut Vec<u16>,
+    materials: impl Iterator<Item = (u16, u16)>,
+) {
+    let entry = tags.get(name);
+    if !entry.is_some_and(|entry| entry.replace) {
+        let mut inherited = get_tag_ids(RegistryKey::Block, name)
+            .unwrap_or_default()
+            .to_vec();
+        for nested in get_tag_references(RegistryKey::Block, name) {
+            let mut members = Vec::new();
+            resolve_tag(
+                tags,
+                RegistryKey::Block,
+                lookup,
+                nested,
+                depth + 1,
+                &mut members,
+            );
+            inherited.extend(
+                members
+                    .into_iter()
+                    .filter(|id| is_mining_tag(nested) || *id < BlockId::COUNT),
+            );
+        }
+        out.extend(
+            materials.filter_map(|(id, material)| inherited.contains(&material).then_some(id)),
+        );
+        out.extend(inherited);
+    }
+    // A pack that explicitly extends a mining tag may opt native blocks into it.
+    if let Some(entry) = entry {
+        for value in &entry.values {
+            if let Some(nested) = value.strip_prefix('#') {
+                resolve_tag(tags, RegistryKey::Block, lookup, nested, depth + 1, out);
+            } else if let Some(id) = lookup(value) {
+                out.push(id);
+            }
         }
     }
 }
@@ -325,6 +397,91 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mining_tags_follow_material_and_explicit_membership() {
+        let slab = BlockId::COUNT;
+        let stairs = slab + 1;
+        let wall = slab + 2;
+        let tags = HashMap::from([
+            (
+                "minecraft:slabs".to_owned(),
+                DynamicTagEntry {
+                    values: vec!["test:slab".to_owned()],
+                    ..DynamicTagEntry::default()
+                },
+            ),
+            (
+                "minecraft:stairs".to_owned(),
+                DynamicTagEntry {
+                    values: vec!["test:stairs".to_owned()],
+                    ..DynamicTagEntry::default()
+                },
+            ),
+            (
+                "minecraft:walls".to_owned(),
+                DynamicTagEntry {
+                    values: vec!["test:wall".to_owned()],
+                    ..DynamicTagEntry::default()
+                },
+            ),
+            (
+                "minecraft:mineable/shovel".to_owned(),
+                DynamicTagEntry {
+                    values: vec!["test:wall".to_owned()],
+                    ..DynamicTagEntry::default()
+                },
+            ),
+        ]);
+        let lookup = |name: &str| match name {
+            "test:slab" => Some(slab),
+            "test:stairs" => Some(stairs),
+            "test:wall" => Some(wall),
+            _ => Block::from_registry_key(name).map(|block| block.id.as_u16()),
+        };
+        let materials = [slab, stairs, wall].map(|id| (id, Block::DIRT.id.as_u16()));
+        let mut pickaxe = Vec::new();
+        resolve_mining_tag(
+            &tags,
+            lookup,
+            "minecraft:mineable/pickaxe",
+            0,
+            &mut pickaxe,
+            materials.into_iter(),
+        );
+        assert!(pickaxe.contains(&Block::COBBLESTONE_WALL.id.as_u16()));
+        assert!([slab, stairs, wall].iter().all(|id| !pickaxe.contains(id)));
+        let mut shovel = Vec::new();
+        resolve_mining_tag(
+            &tags,
+            lookup,
+            "minecraft:mineable/shovel",
+            0,
+            &mut shovel,
+            materials.into_iter(),
+        );
+        assert!([slab, stairs, wall].iter().all(|id| shovel.contains(id)));
+        assert!(!shovel.contains(&Block::COBBLESTONE_WALL.id.as_u16()));
+        let mut tags = tags;
+        tags.insert(
+            "minecraft:mineable/pickaxe".to_owned(),
+            DynamicTagEntry {
+                values: vec!["test:wall".to_owned()],
+                ..DynamicTagEntry::default()
+            },
+        );
+        pickaxe.clear();
+        resolve_mining_tag(
+            &tags,
+            lookup,
+            "minecraft:mineable/pickaxe",
+            0,
+            &mut pickaxe,
+            materials.into_iter(),
+        );
+        assert!(pickaxe.contains(&wall));
+        assert!(!pickaxe.contains(&slab));
+    }
 
     #[test]
     fn effective_item_tags_follow_nested_replacements() {
