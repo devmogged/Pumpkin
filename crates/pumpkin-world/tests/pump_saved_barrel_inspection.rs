@@ -76,8 +76,7 @@ fn inspect_authentic_desert_pyramid_saved_chunk() -> Result<(), Box<dyn std::err
         )?;
         return Ok(());
     };
-    let (x, y, z) = (-1366i32, 64i32, -1748i32);
-    let (cx, cz) = (x >> 4, z >> 4);
+    let (cx, cz) = (-86, -110);
     let mut file = File::open(&file_path)?;
     let mut header = vec![0; 33 * 256];
     file.read_exact(&mut header)?;
@@ -97,31 +96,34 @@ fn inspect_authentic_desert_pyramid_saved_chunk() -> Result<(), Box<dyn std::err
     let bytes = PumpFile::decode_chunk(frame.into())?;
     assert_eq!(bytes.len(), expected_len);
     let chunk = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(cx, cz))?;
-    let state = chunk
-        .section
-        .get_block_absolute_y((x & 15) as usize, y, (z & 15) as usize)
-        .ok_or("desert position outside saved chunk")?;
     let nbt = chunk
         .pending_block_entities
         .lock()
         .map_err(|_| "pending block entities lock poisoned")?;
-    let pos = BlockPos(Vector3::new(x, y, z));
-    writeln!(
-        std::io::stderr().lock(),
-        "DESERT_SAVED block={} id={} pending={} table={:?} seed={:?}",
-        Block::from_state_id(state).name,
-        state.as_u16(),
-        nbt.len(),
-        nbt.get(&pos).and_then(|nbt| nbt.get_string("LootTable")),
-        nbt.get(&pos).and_then(|nbt| nbt.get_long("LootTableSeed"))
-    )?;
-    for (pos, data) in nbt.iter() {
+    // Fresh vanilla Java 26.3 seed 42, before any treasure chest is opened.
+    for (x, z, seed) in [
+        (-1368, -1750, -6_812_834_435_225_520_834),
+        (-1366, -1748, -7_998_302_341_382_694_282),
+        (-1364, -1750, 8_477_829_888_518_993_631),
+        (-1366, -1752, 3_112_531_429_274_875_987),
+    ] {
+        let y = 61;
+        let pos = BlockPos(Vector3::new(x, y, z));
+        let state = chunk
+            .section
+            .get_block_absolute_y((x & 15) as usize, y, (z & 15) as usize)
+            .ok_or("desert position outside saved chunk")?;
+        assert_eq!(Block::from_state_id(state), &Block::CHEST, "{pos:?}");
+        let data = nbt.get(&pos).ok_or("missing saved desert chest entity")?;
+        assert_eq!(
+            data.get_string("LootTable"),
+            Some("minecraft:chests/desert_pyramid"),
+            "{pos:?}"
+        );
+        assert_eq!(data.get_long("LootTableSeed"), Some(seed), "{pos:?}");
         writeln!(
             std::io::stderr().lock(),
-            "DESERT_ENTITY {:?}: {:?} {:?}",
-            pos,
-            data.get_string("id"),
-            data.get_string("LootTable")
+            "DESERT_SAVED {pos:?}: seed={seed}"
         )?;
     }
     Ok(())
