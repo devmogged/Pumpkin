@@ -27,6 +27,7 @@ pub enum ContentItemUse {
     Start { yaw: f32, pitch: f32 },
     Finish,
     Release,
+    Tick,
 }
 
 pub trait ItemBehaviour: Send + Sync {

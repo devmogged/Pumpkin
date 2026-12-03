@@ -194,6 +194,18 @@ impl ItemRegistry {
         user: &dyn crate::entity::EntityBase,
         remaining_use_ticks: i32,
     ) {
+        if let Some(player) = user.get_player() {
+            let hand = *player
+                .living_entity
+                .active_hand
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(hand) = hand
+                && Self::content_use(stack, player, hand, ContentItemUse::Tick)
+            {
+                return;
+            }
+        }
         if let Some(behaviour) = self.get_pumpkin_item(stack.item.id) {
             behaviour.on_use_tick(stack, user, remaining_use_ticks);
         } else if stack
