@@ -1,7 +1,8 @@
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::block::registry::BlockActionResult;
+use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
@@ -22,6 +23,14 @@ use pumpkin_world::world::BlockFlags;
 use rand::RngExt;
 
 pub struct BoneMealItem;
+
+pub type BonemealHook = fn(&World, Option<&dyn EntityBase>, BlockPos, BlockStateId) -> bool;
+static BONEMEAL_HOOK: OnceLock<BonemealHook> = OnceLock::new();
+
+/// Install a synchronous override before native crop growth.
+pub fn install_bonemeal_hook(hook: BonemealHook) -> bool {
+    BONEMEAL_HOOK.set(hook).is_ok()
+}
 
 fn is_full_water_source(block: &Block, state: &BlockState) -> bool {
     block == &Block::WATER && WaterLikeProperties::from_state_id(state.id).level == 0
@@ -70,9 +79,21 @@ fn pick_coral_growth(
 }
 
 impl BoneMealItem {
-    pub fn grow_crop(stack: &mut ItemStack, world: &Arc<World>, pos: &BlockPos) -> bool {
-        let (block, state) = world.get_block_and_state(pos);
-        if world.block_registry.bone_meal(block, world, pos, state.id) {
+    pub fn grow_crop(
+        stack: &mut ItemStack,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        actor: Option<&dyn EntityBase>,
+    ) -> bool {
+        let Some(state) = world.get_block_state_id_if_loaded(pos) else {
+            return false;
+        };
+        let block = Block::from_state_id(state);
+        if BONEMEAL_HOOK
+            .get()
+            .is_some_and(|hook| hook(world, actor, *pos, state))
+            || world.block_registry.bone_meal(block, world, pos, state)
+        {
             stack.decrement(1);
             if stack.item_count == 0 {
                 stack.clear();
@@ -203,7 +224,7 @@ impl ItemBehaviour for BoneMealItem {
     ) -> BlockActionResult {
         let world = player.world();
         let original = (player.gamemode.load() == GameMode::Creative).then(|| item.clone());
-        if Self::grow_crop(item, &world, &location) {
+        if Self::grow_crop(item, &world, &location, Some(player)) {
             if let Some(original) = original {
                 *item = original;
             }
