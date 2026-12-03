@@ -14,7 +14,8 @@ impl JavaClient {
         };
         use crate::server::recipe::DynamicRecipe;
         use pumpkin_data::recipes::{
-            CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+            CRAFTING_RECIPE_IDS, CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING,
+            RECIPES_CRAFTING,
         };
         use pumpkin_data::screen::WindowType;
         use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
@@ -45,6 +46,7 @@ impl JavaClient {
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+        let blocked = server.recipe_manager.blocked_vanilla_recipes();
 
         let (window_type, grid_width, crafting_inv) = {
             let screen_handler_arc = player
@@ -97,26 +99,38 @@ impl JavaClient {
             let ingredient = match (window_type, cooking_recipe) {
                 (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
                 | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
-                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
+                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r))
+                    if blocked
+                        .as_ref()
+                        .is_none_or(|ids| !ids.contains(r.recipe_id)) =>
+                {
+                    &r.ingredient
+                }
                 _ => return,
             };
             ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
         } else if target_id < crafting_display_count {
             // Crafting recipe
             let mut counter = 0usize;
-            let recipe = RECIPES_CRAFTING.iter().find(|r| {
-                if matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                ) {
-                    return false;
-                }
-                let found = counter == target_id;
-                counter += 1;
-                found
-            });
-            let Some(recipe) = recipe else { return };
+            let recipe = RECIPES_CRAFTING
+                .iter()
+                .zip(CRAFTING_RECIPE_IDS)
+                .find(|(r, _)| {
+                    if matches!(
+                        r,
+                        CraftingRecipeTypes::CraftingSpecial(_)
+                            | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+                    ) {
+                        return false;
+                    }
+                    let found = counter == target_id;
+                    counter += 1;
+                    found
+                });
+            let Some((recipe, id)) = recipe else { return };
+            if blocked.as_ref().is_some_and(|ids| ids.contains(id)) {
+                return;
+            }
 
             match recipe {
                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {

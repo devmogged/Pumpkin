@@ -46,6 +46,7 @@ notify.workspace = true
 serde.workspace = true
 serde_repr.workspace = true
 serde_json.workspace = true
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 
 colored.workspace = true
 

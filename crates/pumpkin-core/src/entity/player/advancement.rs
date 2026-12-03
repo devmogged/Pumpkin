@@ -568,9 +568,11 @@ impl PlayerAdvancement {
             && let Some(server) = player.world().server.upgrade()
         {
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
+            let blocked = server.recipe_manager.blocked_vanilla_recipes();
             player.try_send_client_packet(&CRecipeBookUnlock {
                 dynamic_recipes: &dynamic_recipes,
                 recipe_ids: reward.recipes,
+                blocked_vanilla: blocked.as_deref(),
             });
         }
     }

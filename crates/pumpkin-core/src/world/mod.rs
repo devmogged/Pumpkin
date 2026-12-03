@@ -4812,7 +4812,9 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
+            let blocked = server.recipe_manager.blocked_vanilla_recipes();
+            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes)
+                .with_blocked_vanilla(blocked.as_deref());
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
                 java_client.send_packet_now(data).await;
             }

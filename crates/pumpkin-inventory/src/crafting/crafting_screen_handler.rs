@@ -42,7 +42,8 @@ use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{
-    CraftingRecipeTypes, RECIPES_CRAFTING, RecipeResultStruct, SpecialCraftingRecipe,
+    CRAFTING_RECIPE_IDS, CraftingRecipeTypes, RECIPES_CRAFTING, RecipeResultStruct,
+    SpecialCraftingRecipe,
 };
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::statistic::StatisticCategory;
@@ -1326,7 +1327,11 @@ pub fn for_each_matching_crafting_recipe(
     let input_height = bottom_y + 1 - top_y;
     let mut visited = 0;
 
-    for recipe in RECIPES_CRAFTING {
+    let blocked = provider.and_then(RecipeProvider::blocked_vanilla_recipes);
+    for (recipe, id) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
+        if blocked.as_ref().is_some_and(|ids| ids.contains(id)) {
+            continue;
+        }
         if let Some(result) = recipe_matches(
             GenericRecipe::Vanilla(recipe),
             input_height,
@@ -2087,6 +2092,30 @@ mod tests {
         assert!(
             recipe_matches(GenericRecipe::Dynamic(&recipe), 2, 2, 0, 0, 4, &inventory).is_none()
         );
+    }
+
+    #[test]
+    fn filtered_generated_recipe_cannot_be_crafted() {
+        struct Filtered;
+        impl RecipeProvider for Filtered {
+            fn get_dynamic_recipes(&self) -> Vec<DynamicRecipe> {
+                Vec::new()
+            }
+            fn blocked_vanilla_recipes(&self) -> Option<Arc<HashSet<&'static str>>> {
+                Some(Arc::new(HashSet::from(["minecraft:bookshelf"])))
+            }
+        }
+        let inventory = CraftingInventory::new(3, 3);
+        for slot in 0..9 {
+            let item = if (3..6).contains(&slot) {
+                &Item::BOOK
+            } else {
+                &Item::OAK_PLANKS
+            };
+            inventory.set_stack(slot, ItemStack::new(1, item));
+        }
+        assert!(match_crafting_recipe(&inventory, None).is_some());
+        assert!(match_crafting_recipe(&inventory, Some(&Filtered)).is_none());
     }
 
     #[test]
