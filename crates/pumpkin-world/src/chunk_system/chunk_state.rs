@@ -319,6 +319,18 @@ impl Chunk {
                 && let Some(y) = nbt.get_int("y")
                 && let Some(z) = nbt.get_int("z")
             {
+                // Later decoration can overwrite a generated native block.
+                // Never persist its stale content entity against another state.
+                if let Some(id) = nbt.get_string("id")
+                    && pumpkin_data::content::entity_name(id).is_some()
+                    && sections
+                        .get_block_absolute_y((x & 15) as usize, y, (z & 15) as usize)
+                        .and_then(|state| pumpkin_data::content::state(state.as_u32()))
+                        .and_then(|entry| entry.entity)
+                        != Some(id)
+                {
+                    continue;
+                }
                 pending_block_entities
                     .insert(pumpkin_util::math::position::BlockPos::new(x, y, z), nbt);
             }

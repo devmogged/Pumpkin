@@ -3,6 +3,7 @@
 use std::sync::OnceLock;
 
 use pumpkin_data::{BlockStateId, chunk::Biome};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 
 use super::{
@@ -117,8 +118,8 @@ impl Region<'_> {
             .map(|chunk| chunk.top_block_wg_height_exclusive(x, z))
     }
 
-    /// Exact state comparison, including native runtime IDs. Never create/remove
-    /// block entities or modify a neighboring or previously completed chunk.
+    /// Exact state comparison, including native runtime IDs. Native content
+    /// entities are initialized with default NBT; vanilla entities are protected.
     pub fn replace(&mut self, pos: Vector3<i32>, expected: u32, next: u32) -> bool {
         if pos.x >> 4 != self.center_x
             || pos.z >> 4 != self.center_z
@@ -134,14 +135,35 @@ impl Region<'_> {
         ) else {
             return false;
         };
-        if old == new
-            || old.to_state().has_block_entity()
-            || new.to_state().has_block_entity()
-            || self.read(pos) != Some(old)
+        if old == new || self.read(pos) != Some(old) {
+            return false;
+        }
+        let old_entity = pumpkin_data::content::state(expected).and_then(|entry| entry.entity);
+        let new_entity = pumpkin_data::content::state(next).and_then(|entry| entry.entity);
+        if (old.to_state().has_block_entity() && old_entity.is_none())
+            || (new.to_state().has_block_entity() && new_entity.is_none())
         {
             return false;
         }
-        self.cache.set_block_state(&pos, new.to_state());
+        let chunk = self.cache.get_center_chunk_mut();
+        if old_entity.is_some() && old_entity != new_entity {
+            chunk.pending_block_entities.retain(|nbt| {
+                nbt.get_int("x") != Some(pos.x)
+                    || nbt.get_int("y") != Some(pos.y)
+                    || nbt.get_int("z") != Some(pos.z)
+            });
+        }
+        if let Some(id) = new_entity
+            && old_entity != new_entity
+        {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", id.to_owned());
+            nbt.put_int("x", pos.x);
+            nbt.put_int("y", pos.y);
+            nbt.put_int("z", pos.z);
+            chunk.add_block_entity(nbt);
+        }
+        chunk.set_generation_block_state(&pos, new.to_state());
         true
     }
 }
