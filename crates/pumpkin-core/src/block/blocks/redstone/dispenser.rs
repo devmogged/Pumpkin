@@ -935,7 +935,7 @@ impl DispenserBlock {
 
     fn dispense_bone_meal(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
         let target = Self::target_position(ctx);
-        if BoneMealItem::grow_crop(item, ctx.world, &target)
+        if BoneMealItem::grow_crop(item, ctx.world, &target, None)
             || BoneMealItem::grow_water_plant(item, ctx.world, &target, None)
         {
             ctx.world
