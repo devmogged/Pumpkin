@@ -425,17 +425,20 @@ impl ChunkSections {
     }
 
     pub(crate) fn randomly_ticking_sections(&self) -> impl Iterator<Item = usize> + '_ {
-        self.randomly_ticking_mask.iter().enumerate().flat_map(|(word, mask)| {
-            let mut bits = mask.load(Ordering::Relaxed);
-            std::iter::from_fn(move || {
-                if bits == 0 {
-                    return None;
-                }
-                let index = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                Some(word * 32 + index)
+        self.randomly_ticking_mask
+            .iter()
+            .enumerate()
+            .flat_map(|(word, mask)| {
+                let mut bits = mask.load(Ordering::Relaxed);
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let index = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(word * 32 + index)
+                })
             })
-        })
     }
 
     fn update_random_tick_mask(&self, section_index: usize, ticking: bool) {
@@ -687,7 +690,10 @@ impl ChunkSections {
                         .saturating_add(1);
                 }
 
-                self.update_random_tick_mask(section_index, random_tick_cache.is_randomly_ticking());
+                self.update_random_tick_mask(
+                    section_index,
+                    random_tick_cache.is_randomly_ticking(),
+                );
             }
 
             return Some(replaced_block_state_id);
@@ -1137,12 +1143,21 @@ mod tests {
             biomes.into_boxed_slice(),
             -512,
         );
-        assert_eq!(sections.randomly_ticking_sections().collect::<Vec<_>>(), [63]);
+        assert_eq!(
+            sections.randomly_ticking_sections().collect::<Vec<_>>(),
+            [63]
+        );
 
         sections.set_block_absolute_y(0, 0, 0, Block::WHEAT.default_state.id);
-        assert_eq!(sections.randomly_ticking_sections().collect::<Vec<_>>(), [32, 63]);
+        assert_eq!(
+            sections.randomly_ticking_sections().collect::<Vec<_>>(),
+            [32, 63]
+        );
         sections.set_block_absolute_y(0, 496, 0, Block::STONE.default_state.id);
-        assert_eq!(sections.randomly_ticking_sections().collect::<Vec<_>>(), [32]);
+        assert_eq!(
+            sections.randomly_ticking_sections().collect::<Vec<_>>(),
+            [32]
+        );
         sections.set_block_absolute_y(0, 0, 0, Block::STONE.default_state.id);
         assert_eq!(sections.randomly_ticking_sections().next(), None);
     }
