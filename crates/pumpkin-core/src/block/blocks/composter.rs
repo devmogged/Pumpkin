@@ -52,6 +52,9 @@ fn compost_chance(stack: &ItemStack) -> Option<f32> {
     if stack.is_empty() {
         return None;
     }
+    if let Some(chance) = stack.compost_chance_override() {
+        return Some(chance);
+    }
     REGISTERED_CHANCES
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -85,6 +88,22 @@ mod registered_chance_tests {
         let seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
         assert_eq!(compost_chance(&seeds), Some(0.3));
         assert_eq!(compost_chance(&ItemStack::EMPTY), None);
+    }
+
+    #[test]
+    fn vanilla_compost_overrides_preserve_other_items() {
+        use pumpkin_data::item_stack::{VanillaItemOverride, register_vanilla_item_override};
+
+        let potato = ItemStack::new(1, &Item::POISONOUS_POTATO);
+        let flesh = ItemStack::new(1, &Item::ROTTEN_FLESH);
+        let seeds = ItemStack::new(1, &Item::WHEAT_SEEDS);
+        assert_eq!(compost_chance(&potato), None);
+        assert_eq!(compost_chance(&flesh), None);
+        register_vanilla_item_override(&Item::POISONOUS_POTATO, VanillaItemOverride::Compost(0.85));
+        register_vanilla_item_override(&Item::ROTTEN_FLESH, VanillaItemOverride::Compost(0.3));
+        assert_eq!(compost_chance(&potato), Some(0.85));
+        assert_eq!(compost_chance(&flesh), Some(0.3));
+        assert_eq!(compost_chance(&seeds), Some(0.3));
     }
 }
 
