@@ -88,7 +88,7 @@ pub(crate) fn encode_structure_bounds<'a>(
     use pumpkin_nbt::tag::NbtTag;
     use pumpkin_util::math::block_box::BlockBox;
 
-    fn coordinates(b: BlockBox) -> [i32; 6] {
+    const fn coordinates(b: BlockBox) -> [i32; 6] {
         [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]
     }
 

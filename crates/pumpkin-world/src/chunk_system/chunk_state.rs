@@ -265,6 +265,35 @@ impl Chunk {
         heightmaps
     }
 
+    fn build_pending_block_entities(
+        pending: Vec<NbtCompound>,
+        sections: &ChunkSections,
+    ) -> FxHashMap<pumpkin_util::math::position::BlockPos, NbtCompound> {
+        let mut pending_block_entities = FxHashMap::default();
+        for nbt in pending {
+            if let Some(x) = nbt.get_int("x")
+                && let Some(y) = nbt.get_int("y")
+                && let Some(z) = nbt.get_int("z")
+            {
+                // Later decoration can overwrite a generated native block.
+                // Never persist its stale content entity against another state.
+                if let Some(id) = nbt.get_string("id")
+                    && pumpkin_data::content::entity_name(id).is_some()
+                    && sections
+                        .get_block_absolute_y((x & 15) as usize, y, (z & 15) as usize)
+                        .and_then(|state| pumpkin_data::content::state(state.as_u32()))
+                        .and_then(|entry| entry.entity)
+                        != Some(id)
+                {
+                    continue;
+                }
+                pending_block_entities
+                    .insert(pumpkin_util::math::position::BlockPos::new(x, y, z), nbt);
+            }
+        }
+        pending_block_entities
+    }
+
     pub fn upgrade_to_level_chunk(
         &mut self,
         dimension: &Dimension,
@@ -312,29 +341,8 @@ impl Chunk {
         let is_lit = proto_chunk.stage >= StagedChunkEnum::Lighting
             && *lighting_config == LightingEngineConfig::Default;
 
-        // Convert pending block entities from structure generation to actual block entities
-        let mut pending_block_entities = FxHashMap::default();
-        for nbt in proto_chunk.pending_block_entities {
-            if let Some(x) = nbt.get_int("x")
-                && let Some(y) = nbt.get_int("y")
-                && let Some(z) = nbt.get_int("z")
-            {
-                // Later decoration can overwrite a generated native block.
-                // Never persist its stale content entity against another state.
-                if let Some(id) = nbt.get_string("id")
-                    && pumpkin_data::content::entity_name(id).is_some()
-                    && sections
-                        .get_block_absolute_y((x & 15) as usize, y, (z & 15) as usize)
-                        .and_then(|state| pumpkin_data::content::state(state.as_u32()))
-                        .and_then(|entry| entry.entity)
-                        != Some(id)
-                {
-                    continue;
-                }
-                pending_block_entities
-                    .insert(pumpkin_util::math::position::BlockPos::new(x, y, z), nbt);
-            }
-        }
+        let pending_block_entities =
+            Self::build_pending_block_entities(proto_chunk.pending_block_entities, &sections);
 
         let mut preserved_tags = NbtCompound::new();
         let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
