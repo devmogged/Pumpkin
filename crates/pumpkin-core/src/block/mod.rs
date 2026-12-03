@@ -9,8 +9,8 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::player::Player;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
-use std::sync::{Arc, OnceLock};
 use pumpkin_nbt::compound::NbtCompound;
+use std::sync::{Arc, OnceLock};
 
 pub mod blocks;
 pub mod entities;
@@ -606,7 +606,9 @@ pub fn collect_loot(
     let preimage = BlockLootPreimage::capture(
         world,
         pos,
-        params.block_state.map_or_else(|| world.get_block_state_id(pos), |state| state.id),
+        params
+            .block_state
+            .map_or_else(|| world.get_block_state_id(pos), |state| state.id),
     );
     collect_loot_with_preimage(world, block, pos, params, preimage)
 }
@@ -691,7 +693,9 @@ pub fn drop_loot(
     let preimage = BlockLootPreimage::capture(
         world,
         pos,
-        params.block_state.map_or_else(|| world.get_block_state_id(pos), |state| state.id),
+        params
+            .block_state
+            .map_or_else(|| world.get_block_state_id(pos), |state| state.id),
     );
     drop_loot_with_preimage(world, block, pos, experience, params, preimage);
 }
