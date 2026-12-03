@@ -133,7 +133,12 @@ impl JavaClient {
         }
 
         // Code based on the java class ServerPlayerInteractionManager
-        if !(sneaking && (!held_item_empty || !off_hand_item_empty)) {
+        if should_use_block(sneaking, held_item_empty, off_hand_item_empty, || {
+            server
+                .block_registry
+                .get_pumpkin_block(block.id)
+                .is_some_and(|behaviour| behaviour.allows_sneak_use(block))
+        }) {
             let result = Self::call_use_item_on(
                 player,
                 &position,
@@ -278,6 +283,30 @@ impl JavaClient {
                 Err(BlockPlacingError::BlockOutOfWorld)
             }
         }
+    }
+}
+
+fn should_use_block(
+    sneaking: bool,
+    held_item_empty: bool,
+    off_hand_item_empty: bool,
+    allows_sneak_use: impl FnOnce() -> bool,
+) -> bool {
+    !sneaking || (held_item_empty && off_hand_item_empty) || allows_sneak_use()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_use_block;
+
+    #[test]
+    fn sneak_use_opt_in_respects_both_hands() {
+        for (main_empty, off_empty) in [(false, true), (true, false), (false, false)] {
+            assert!(!should_use_block(true, main_empty, off_empty, || false));
+            assert!(should_use_block(true, main_empty, off_empty, || true));
+            assert!(should_use_block(false, main_empty, off_empty, || false));
+        }
+        assert!(should_use_block(true, true, true, || false));
     }
 }
 

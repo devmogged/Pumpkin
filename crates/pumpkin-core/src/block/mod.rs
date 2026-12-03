@@ -100,6 +100,11 @@ pub struct ItemOutputCandidatesArgs<'a> {
 }
 
 pub trait BlockBehaviour: Send + Sync {
+    /// Whether block use may run while sneaking with either hand occupied.
+    fn allows_sneak_use(&self, _block: &Block) -> bool {
+        false
+    }
+
     fn has_item_input(&self, _block: &Block) -> bool {
         false
     }
