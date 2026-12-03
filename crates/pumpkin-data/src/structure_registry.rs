@@ -125,7 +125,14 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CURRENT: RwLock<Option<&'static StructureRegistry>> = RwLock::new(None);
 
 /// Replaces the active registry.
-pub fn install(registry: StructureRegistry) {
+pub fn install(mut registry: StructureRegistry) {
+    // Java's ResourceManagerRegistryLoadTask sorts the winning resource files
+    // by Identifier (path, then namespace) before assigning registry indices.
+    // Decoration uses this order; custom key identities stay unchanged.
+    registry.names.sort_by_cached_key(|&name| {
+        let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+        (format!("{path}.json"), namespace)
+    });
     let registry: &'static StructureRegistry = Box::leak(Box::new(registry));
     *CURRENT
         .write()
