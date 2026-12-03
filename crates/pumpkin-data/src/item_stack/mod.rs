@@ -1,8 +1,8 @@
 use crate::damage::DamageType;
 use crate::data_component::DataComponent;
 use crate::data_component_impl::{
-    BlocksAttacksImpl, ConsumableImpl, CustomDataImpl, DamageImpl, DamageResistantImpl,
-    DataComponentImpl, EnchantmentGlintOverrideImpl, EnchantmentsImpl, IDSet,
+    BlocksAttacksImpl, ConsumableImpl, CookingFuelImpl, CustomDataImpl, DamageImpl,
+    DamageResistantImpl, DataComponentImpl, EnchantmentGlintOverrideImpl, EnchantmentsImpl, IDSet,
     MAX_ENCHANTMENT_LEVEL, MaxDamageImpl, MaxStackSizeImpl, Rarity, RarityImpl, SwingAnimationImpl,
     ToolImpl, UnbreakableImpl, UseCooldownImpl, get, get_mut, read_data,
 };
@@ -17,10 +17,71 @@ use pumpkin_util::GameMode;
 use rand;
 use std::borrow::Cow;
 use std::cmp::{max, min};
+use std::collections::HashMap;
 use std::num::NonZero;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 mod categories;
+
+/// A single property override for a vanilla item.
+#[derive(Clone, Copy)]
+pub enum VanillaItemOverride {
+    Compost(f32),
+    Fuel(u16),
+    Remainder(Option<&'static Item>),
+}
+
+#[derive(Clone, Copy, Default)]
+struct VanillaItemOverrides {
+    compost: Option<f32>,
+    fuel: Option<u16>,
+    remainder: RemainderOverride,
+}
+
+#[derive(Clone, Copy, Default)]
+enum RemainderOverride {
+    #[default]
+    Unchanged,
+    Set(Option<&'static Item>),
+}
+
+static VANILLA_OVERRIDES: OnceLock<RwLock<HashMap<u16, VanillaItemOverrides>>> = OnceLock::new();
+
+/// Install one pre-world override. The last registration for each property wins.
+pub fn register_vanilla_item_override(item: &'static Item, value: VanillaItemOverride) {
+    if item.id >= Item::VANILLA_COUNT || item.id == Item::AIR.id {
+        return;
+    }
+    if matches!(value, VanillaItemOverride::Compost(chance) if !(0.0..=1.0).contains(&chance)) {
+        return;
+    }
+    let mut overrides = VANILLA_OVERRIDES
+        .get_or_init(RwLock::default)
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = overrides.entry(item.id).or_default();
+    match value {
+        VanillaItemOverride::Compost(chance) => entry.compost = Some(chance),
+        VanillaItemOverride::Fuel(ticks) => entry.fuel = Some(ticks),
+        VanillaItemOverride::Remainder(remainder) => {
+            entry.remainder = RemainderOverride::Set(remainder)
+        }
+    }
+}
+
+fn vanilla_overrides(id: u16) -> VanillaItemOverrides {
+    VANILLA_OVERRIDES
+        .get()
+        .and_then(|table| {
+            table
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&id)
+                .copied()
+        })
+        .unwrap_or_default()
+}
 
 /// The outcome of a [`ItemStack::damage_item`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,12 +425,47 @@ impl ItemStack {
     /// The stack returned to the crafting input after one item is consumed.
     #[must_use]
     pub fn crafting_remainder(&self) -> Option<Self> {
+        self.crafting_remainder_or_else(|| None)
+    }
+
+    /// A registered override also takes precedence over recipe-specific fallback remainders.
+    #[must_use]
+    pub fn crafting_remainder_or_else(
+        &self,
+        fallback: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        if let RemainderOverride::Set(remainder) = vanilla_overrides(self.item.id).remainder {
+            return remainder.map(|item| Self::new(1, item));
+        }
         let remainder = if self.item.id < Item::VANILLA_COUNT {
             self.item.crafting_remainder
         } else {
             crate::content::crafting_remainder(self.item.id)
         };
-        remainder.map(|item| Self::new(1, item))
+        remainder.map(|item| Self::new(1, item)).or_else(fallback)
+    }
+
+    #[must_use]
+    pub fn compost_chance_override(&self) -> Option<f32> {
+        vanilla_overrides(self.item.id).compost
+    }
+
+    /// Effective cooking duration, or None if the item is not a fuel.
+    #[must_use]
+    pub fn cooking_fuel_ticks(&self, is_fast: bool) -> Option<u16> {
+        if let Some(ticks) = vanilla_overrides(self.item.id).fuel {
+            return (ticks != 0).then_some(if is_fast { ticks / 2 } else { ticks });
+        }
+        self.get_data_component::<CookingFuelImpl>()
+            .map(|fuel| fuel.get_burn_ticks(is_fast))
+    }
+
+    #[must_use]
+    pub fn is_cooking_fuel(&self) -> bool {
+        vanilla_overrides(self.item.id).fuel.map_or_else(
+            || self.get_data_component::<CookingFuelImpl>().is_some(),
+            |ticks| ticks != 0,
+        )
     }
 
     #[must_use]
