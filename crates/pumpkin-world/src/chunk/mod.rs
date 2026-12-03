@@ -15,7 +15,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use thiserror::Error;
 
 pub mod format;
@@ -191,7 +193,7 @@ pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
-    pub randomly_ticking_mask: std::sync::atomic::AtomicU32,
+    randomly_ticking_mask: Box<[AtomicU32]>,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
@@ -392,8 +394,10 @@ impl ChunkSections {
     #[must_use]
     pub fn build_random_tick_sections_cache(
         block_sections: &[BlockPalette],
-    ) -> (Option<Box<[RandomTickSectionCache]>>, u32) {
-        let mut mask = 0;
+    ) -> (Option<Box<[RandomTickSectionCache]>>, Box<[AtomicU32]>) {
+        let mut mask: Box<[AtomicU32]> = (0..block_sections.len().div_ceil(32))
+            .map(|_| AtomicU32::new(0))
+            .collect();
         let mut has_ticks = false;
         let cache = block_sections
             .iter()
@@ -402,7 +406,7 @@ impl ChunkSections {
                 let (random_ticking_block_count, random_ticking_fluid_count) =
                     section.random_ticking_counts();
                 if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
-                    mask |= 1 << i;
+                    *mask[i / 32].get_mut() |= 1 << (i % 32);
                     has_ticks = true;
                 }
                 RandomTickSectionCache {
@@ -416,7 +420,31 @@ impl ChunkSections {
         if has_ticks {
             (Some(cache), mask)
         } else {
-            (None, 0)
+            (None, mask)
+        }
+    }
+
+    pub(crate) fn randomly_ticking_sections(&self) -> impl Iterator<Item = usize> + '_ {
+        self.randomly_ticking_mask.iter().enumerate().flat_map(|(word, mask)| {
+            let mut bits = mask.load(Ordering::Relaxed);
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let index = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                Some(word * 32 + index)
+            })
+        })
+    }
+
+    fn update_random_tick_mask(&self, section_index: usize, ticking: bool) {
+        let word = &self.randomly_ticking_mask[section_index / 32];
+        let bit = 1 << (section_index % 32);
+        if ticking {
+            word.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            word.fetch_and(!bit, Ordering::Relaxed);
         }
     }
 
@@ -431,7 +459,7 @@ impl ChunkSections {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask,
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -456,7 +484,7 @@ impl ChunkSections {
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask,
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -659,17 +687,7 @@ impl ChunkSections {
                         .saturating_add(1);
                 }
 
-                // Update the bitmask
-                let mut mask = self
-                    .randomly_ticking_mask
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                if random_tick_cache.is_randomly_ticking() {
-                    mask |= 1 << section_index;
-                } else {
-                    mask &= !(1 << section_index);
-                }
-                self.randomly_ticking_mask
-                    .store(mask, std::sync::atomic::Ordering::Relaxed);
+                self.update_random_tick_mask(section_index, random_tick_cache.is_randomly_ticking());
             }
 
             return Some(replaced_block_state_id);
@@ -888,18 +906,10 @@ impl ChunkData {
                                 .saturating_add(1);
                         }
 
-                        let mut mask = self
-                            .section
-                            .randomly_ticking_mask
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        if random_tick_cache.is_randomly_ticking() {
-                            mask |= 1 << section_index;
-                        } else {
-                            mask &= !(1 << section_index);
-                        }
-                        self.section
-                            .randomly_ticking_mask
-                            .store(mask, std::sync::atomic::Ordering::Relaxed);
+                        self.section.update_random_tick_mask(
+                            section_index,
+                            random_tick_cache.is_randomly_ticking(),
+                        );
                     }
                 }
                 results.push((rel_x, y, rel_z, replaced_id));
@@ -1115,6 +1125,26 @@ mod tests {
         assert!(!cache[0].is_randomly_ticking());
         assert!(cache[1].random_ticking_fluid_count > 0);
         assert!(cache[1].is_randomly_ticking());
+    }
+
+    #[test]
+    fn random_tick_mask_covers_tall_dimensions() {
+        let mut blocks = vec![BlockPalette::default(); 64];
+        blocks[63].set(0, 0, 0, Block::LAVA.default_state.id);
+        let biomes = vec![super::BiomePalette::default(); 64];
+        let sections = ChunkSections::from_palettes(
+            blocks.into_boxed_slice(),
+            biomes.into_boxed_slice(),
+            -512,
+        );
+        assert_eq!(sections.randomly_ticking_sections().collect::<Vec<_>>(), [63]);
+
+        sections.set_block_absolute_y(0, 0, 0, Block::WHEAT.default_state.id);
+        assert_eq!(sections.randomly_ticking_sections().collect::<Vec<_>>(), [32, 63]);
+        sections.set_block_absolute_y(0, 496, 0, Block::STONE.default_state.id);
+        assert_eq!(sections.randomly_ticking_sections().collect::<Vec<_>>(), [32]);
+        sections.set_block_absolute_y(0, 0, 0, Block::STONE.default_state.id);
+        assert_eq!(sections.randomly_ticking_sections().next(), None);
     }
 
     #[test]
