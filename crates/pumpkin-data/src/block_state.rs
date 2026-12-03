@@ -299,7 +299,7 @@ impl BlockState {
     }
 
     pub fn get_block_collision_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
-        self.shapes(self.collision_shapes)
+        self.shapes(self.collision_shapes, false)
     }
 
     /// Returns block-local collision shapes with vanilla's coordinate-derived offset applied.
@@ -312,15 +312,27 @@ impl BlockState {
             .map(move |shape| shape.shift(offset))
     }
 
-    fn shapes(&self, vanilla: &[u16]) -> impl Iterator<Item = BoundingBox> {
+    fn shapes(&self, vanilla: &[u16], outline: bool) -> impl Iterator<Item = BoundingBox> {
         #[cfg(feature = "item")]
         let custom = (!self.id.is_vanilla())
             .then(|| crate::content::state(self.id.as_u32()))
             .flatten()
-            .map(|entry| entry.shape.as_slice())
-            .filter(|shape| !shape.is_empty());
+            .and_then(|entry| {
+                if let Some(selection) = &entry.outline_shape {
+                    Some(if outline {
+                        selection.as_slice()
+                    } else {
+                        entry.shape.as_slice()
+                    })
+                } else {
+                    (!entry.shape.is_empty()).then_some(entry.shape.as_slice())
+                }
+            });
         #[cfg(not(feature = "item"))]
-        let custom: Option<&[BoundingBox]> = None;
+        let custom: Option<&[BoundingBox]> = {
+            let _ = outline;
+            None
+        };
         let vanilla = if custom.is_some() { &[] } else { vanilla };
         vanilla
             .iter()
@@ -329,7 +341,7 @@ impl BlockState {
     }
 
     pub fn get_block_outline_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
-        let base_shapes = self.shapes(self.outline_shapes);
+        let base_shapes = self.shapes(self.outline_shapes, true);
 
         let water_shape = self
             .is_waterlogged()
@@ -358,7 +370,7 @@ impl BlockState {
         pos: &BlockPos,
     ) -> impl Iterator<Item = BoundingBox> + '_ {
         let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
-        self.shapes(self.outline_shapes)
+        self.shapes(self.outline_shapes, true)
             .map(move |shape| shape.shift(offset))
     }
 

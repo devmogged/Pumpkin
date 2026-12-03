@@ -385,6 +385,16 @@ pub type EntityAddedHook = fn(&World, &Arc<dyn EntityBase>);
 
 static ENTITY_ADDED: std::sync::OnceLock<EntityAddedHook> = std::sync::OnceLock::new();
 
+/// Optional native collision override for an entity moving through a custom state.
+pub type EntityCollisionShape =
+    fn(&World, BlockPos, BlockStateId, &dyn EntityBase) -> Option<Vec<BoundingBox>>;
+static ENTITY_COLLISION_SHAPE: std::sync::OnceLock<EntityCollisionShape> =
+    std::sync::OnceLock::new();
+
+pub fn install_entity_collision_shape(hook: EntityCollisionShape) -> bool {
+    ENTITY_COLLISION_SHAPE.set(hook).is_ok()
+}
+
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
 type DurableEntityPending = fn(&World, Uuid) -> bool;
@@ -3064,9 +3074,27 @@ impl World {
                         collisions.push(shape);
                     }
                 }
+            } else if let Some(shapes) = (!state.id.is_vanilla())
+                .then(|| ENTITY_COLLISION_SHAPE.get())
+                .flatten()
+                .and_then(|hook| hook(self, pos, state.id, entity))
+            {
+                for shape in shapes {
+                    let shape = shape.at_pos(pos);
+                    if shape.intersects(&bounding_box) {
+                        collided = true;
+                        collisions.push(shape);
+                    }
+                }
             } else if state.id.is_vanilla()
                 || pumpkin_data::content::state(state.id.as_u32())
-                    .and_then(|state| state.scaffolding.as_ref())
+                    .and_then(|state| {
+                        state
+                            .outline_shape
+                            .is_none()
+                            .then_some(state.scaffolding.as_ref())
+                            .flatten()
+                    })
                     .is_none_or(|props| {
                         // A permanent bottom scaffold always collides. The other
                         // states inherit scaffolding's standing and descending checks.

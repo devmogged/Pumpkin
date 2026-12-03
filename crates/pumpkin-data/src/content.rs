@@ -163,6 +163,8 @@ pub struct StateEntry {
     pub properties: BTreeMap<String, String>,
     pub entity: Option<&'static str>,
     pub shape: Vec<BoundingBox>,
+    /// When present, both native shapes are explicit, including empty collision.
+    pub outline_shape: Option<Vec<BoundingBox>>,
 }
 
 pub struct ItemEntry {
@@ -484,6 +486,7 @@ impl Registry {
                         properties: definition.properties.clone(),
                         entity,
                         shape: definition.shape.clone(),
+                        outline_shape: None,
                     },
                 );
             }
@@ -595,6 +598,20 @@ impl Registry {
     #[must_use]
     pub fn state(&self, id: u32) -> Option<&StateEntry> {
         self.states.get(&id)
+    }
+
+    pub fn set_outline_shape(
+        &mut self,
+        id: BlockStateId,
+        outline: Vec<BoundingBox>,
+    ) -> io::Result<()> {
+        let entry = self
+            .states
+            .get_mut(&id.as_u32())
+            .filter(|entry| entry.outline_shape.is_none())
+            .ok_or_else(|| invalid("invalid or duplicate native shape state"))?;
+        entry.outline_shape = Some(outline);
+        Ok(())
     }
 
     #[must_use]
