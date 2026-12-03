@@ -338,7 +338,7 @@ impl Chunk {
 
         let mut preserved_tags = NbtCompound::new();
         let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
-            let collectors = ||
+            let collectors = || {
                 proto_chunk
                     .structure_starts
                     .iter()
@@ -358,7 +358,8 @@ impl Chunk {
                             .structure_references
                             .iter()
                             .map(|(k, col)| (*k, col.as_ref())),
-                    );
+                    )
+            };
             preserved_tags.put_list(
                 crate::chunk::STRUCTURE_BOUNDS_TAG,
                 crate::chunk::encode_structure_bounds(collectors()),
