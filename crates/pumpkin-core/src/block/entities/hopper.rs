@@ -2,7 +2,7 @@ use crate::block::blocks::chests::chest_container;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::block::entities::BlockEntity;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
-use crate::block::{BlockBehaviour, ItemInputArgs, ItemOutputArgs};
+use crate::block::{BlockBehaviour, ItemInputArgs, ItemOutputArgs, ItemOutputCandidatesArgs};
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInventorySearchEvent;
@@ -535,7 +535,17 @@ impl HopperBlockEntity {
         if slots == 0 {
             return None;
         }
-        for slot in 0..slots {
+        let candidates = behaviour.item_output_candidates(ItemOutputCandidatesArgs {
+            world,
+            position: pos,
+            state,
+            face: BlockDirection::Down,
+        });
+        let count = candidates.as_ref().map_or(slots as usize, Vec::len);
+        for index in 0..count {
+            let slot = candidates
+                .as_ref()
+                .map_or(index as u32, |slots| slots[index]);
             let args = |expected| ItemOutputArgs {
                 world,
                 position: pos,
