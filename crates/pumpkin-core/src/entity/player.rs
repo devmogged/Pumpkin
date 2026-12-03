@@ -67,6 +67,7 @@ pub struct PlayerInventoryDrop {
 
 impl PlayerInventoryDrop {
     /// Whether this stack belongs in the death drop batch.
+    #[must_use]
     pub fn would_drop(stack: &ItemStack) -> bool {
         !stack.is_empty() && !super::living::prevents_equipment_drop(stack)
     }
@@ -6346,8 +6347,7 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for slot in PlayerInventory::MAIN_SIZE..=PlayerInventory::OFF_HAND_SLOT {
-                if let Some(equipment_slot) = inventory.equipment_slots.get(&slot)
-                {
+                if let Some(equipment_slot) = inventory.equipment_slots.get(&slot) {
                     let stack = if remove {
                         equipment.equipment.remove(equipment_slot)
                     } else {
