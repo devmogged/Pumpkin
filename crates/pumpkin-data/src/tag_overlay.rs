@@ -54,6 +54,31 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
         .is_some_and(|tags| tags.iter().any(|t| **t == *tag))
 }
 
+/// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
+#[must_use]
+pub fn members(key: RegistryKey, tag: &str) -> Vec<u16> {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let mut ids: Vec<u16> = EXTRA
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|overlay| {
+            overlay
+                .memberships
+                .iter()
+                .filter(|((entry_key, _), tags)| {
+                    *entry_key == key && tags.iter().any(|t| **t == *tag)
+                })
+                .map(|((_, id), _)| *id)
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort_unstable();
+    ids
+}
+
 /// Resolved runtime block tag, including known empty tags. Absent tags may be
 /// looked up in generated data when no datapack snapshot has been published.
 #[must_use]
