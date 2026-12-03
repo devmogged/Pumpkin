@@ -1483,6 +1483,7 @@ mod tests {
                     physical: Block::STONE.default_state,
                     luminance: None,
                     face_support: None,
+                    connections: None,
                     predicates: pumpkin_data::content::StatePredicates::default(),
                     water_fill: None,
                     carrier,

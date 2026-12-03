@@ -617,7 +617,7 @@ pub(crate) fn build() -> TokenStream {
                         .and_then(|stripped| get_tag_ids(Self::tag_key(), stripped))
                 });
                 match ids {
-                    Some(ids) => Some(added || ids.contains(&id)),
+                    Some(ids) => Some(added || (ids.contains(&id) && !crate::tag_overlay::is_removed(Self::tag_key(), id, &full))),
                     None => added.then_some(true),
                 }
             }
@@ -625,7 +625,8 @@ pub(crate) fn build() -> TokenStream {
             #[must_use]
             fn has_tag(&self, tag: &'static Tag) -> bool {
                 let id = self.registry_id();
-                tag.1.contains(&id) || crate::tag_overlay::contains(Self::tag_key(), id, tag.2)
+                (tag.1.contains(&id) && !crate::tag_overlay::is_removed(Self::tag_key(), id, tag.2))
+                    || crate::tag_overlay::contains(Self::tag_key(), id, tag.2)
             }
 
             #[must_use]

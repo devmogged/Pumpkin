@@ -444,6 +444,28 @@ pub fn build() -> TokenStream {
             }
         }
 
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum RuinedPortalPlacement {
+            OnLandSurface,
+            PartlyBuried,
+            OnOceanFloor,
+            InMountain,
+            Underground,
+            InNether,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct RuinedPortalSetup {
+            pub placement: RuinedPortalPlacement,
+            pub air_pocket_probability: f32,
+            pub mossiness: f32,
+            pub overgrown: bool,
+            pub vines: bool,
+            pub can_be_cold: bool,
+            pub replace_with_blackstone: bool,
+            pub weight: f32,
+        }
+
         pub struct Structure {
             pub biomes: &'static str,
             pub step: GenerationStep,
@@ -464,6 +486,7 @@ pub fn build() -> TokenStream {
             pub biome_temp: Option<&'static str>,
             pub cluster_probability: Option<f32>,
             pub large_probability: Option<f32>,
+            pub setups: &'static [RuinedPortalSetup],
             pub structure_type: StructureType,
         }
 
@@ -525,6 +548,7 @@ pub fn build() -> TokenStream {
                 biome_temp: None,
                 cluster_probability: None,
                 large_probability: None,
+                setups: &[],
                 structure_type: StructureType::Unknown,
             };
 

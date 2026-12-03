@@ -189,6 +189,29 @@ impl<'de> Deserialize<'de> for SpawnEntryStruct {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuinedPortalPlacementJson {
+    OnLandSurface,
+    PartlyBuried,
+    OnOceanFloor,
+    InMountain,
+    Underground,
+    InNether,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct RuinedPortalSetupJson {
+    pub placement: RuinedPortalPlacementJson,
+    pub air_pocket_probability: f32,
+    pub mossiness: f32,
+    pub overgrown: bool,
+    pub vines: bool,
+    pub can_be_cold: bool,
+    pub replace_with_blackstone: bool,
+    pub weight: f32,
+}
+
 /// Deserialized structure entry specifying its valid biomes and generation step.
 #[derive(Deserialize, Clone)]
 pub struct StructureStruct {
@@ -234,6 +257,9 @@ pub struct StructureStruct {
     pub cluster_probability: Option<f32>,
     /// Optional large probability for ocean ruins.
     pub large_probability: Option<f32>,
+    /// Weighted configurations of ruined portals.
+    #[serde(default)]
+    pub setups: Vec<RuinedPortalSetupJson>,
     /// Defines the generation behavior (e.g. "minecraft:jigsaw").
     #[serde(rename = "type")]
     pub structure_type: String,
@@ -553,6 +579,26 @@ mod tokens {
                 quote!(None)
             };
 
+            let setups = self.setups.iter().map(|setup| {
+                let placement = format_ident!("{}", format!("{:?}", setup.placement));
+                let air_pocket_probability = setup.air_pocket_probability;
+                let mossiness = setup.mossiness;
+                let overgrown = setup.overgrown;
+                let vines = setup.vines;
+                let can_be_cold = setup.can_be_cold;
+                let replace_with_blackstone = setup.replace_with_blackstone;
+                let weight = setup.weight;
+                quote!(RuinedPortalSetup {
+                    placement: RuinedPortalPlacement::#placement,
+                    air_pocket_probability: #air_pocket_probability,
+                    mossiness: #mossiness,
+                    overgrown: #overgrown,
+                    vines: #vines,
+                    can_be_cold: #can_be_cold,
+                    replace_with_blackstone: #replace_with_blackstone,
+                    weight: #weight,
+                })
+            });
             let structure_type = structure_type_to_token(&self.structure_type);
 
             tokens.extend(quote!(
@@ -576,6 +622,7 @@ mod tokens {
                     biome_temp: #biome_temp,
                     cluster_probability: #cluster_probability,
                     large_probability: #large_probability,
+                    setups: &[#(#setups),*],
                     structure_type: #structure_type,
                 }
             ));
@@ -867,17 +914,18 @@ mod runtime {
     use pumpkin_data::structures::{
         BoundingBoxType, ConcentricRingsStructurePlacement, ExclusionZone,
         FrequencyReductionMethod, GenerationStep, HeightProvider, MaxDistance, PoolAliasBinding,
-        RandomSpreadStructurePlacement, SpawnOverride, SpreadType, Structure, StructureKeys,
-        StructurePlacement, StructurePlacementType, StructureSet, StructureType, TerrainAdaptation,
-        TrapezoidHeightProvider, UniformHeightProvider, VeryBiasedToBottomHeightProvider,
-        WeightedEntry, WeightedPoolAliasGroup, WeightedPoolAliasTarget,
+        RandomSpreadStructurePlacement, RuinedPortalPlacement, RuinedPortalSetup, SpawnOverride,
+        SpreadType, Structure, StructureKeys, StructurePlacement, StructurePlacementType,
+        StructureSet, StructureType, TerrainAdaptation, TrapezoidHeightProvider,
+        UniformHeightProvider, VeryBiasedToBottomHeightProvider, WeightedEntry,
+        WeightedPoolAliasGroup, WeightedPoolAliasTarget,
     };
     use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, RelativeToSeaLevel, YOffset};
     use serde_json::Value;
 
     use super::{
-        HolderSetJson, PoolAliasBindingStruct, StructurePlacementTypeStruct, StructureSetStruct,
-        StructureStruct,
+        HolderSetJson, PoolAliasBindingStruct, RuinedPortalPlacementJson,
+        StructurePlacementTypeStruct, StructureSetStruct, StructureStruct,
     };
 
     fn leak(value: String) -> &'static str {
@@ -1107,6 +1155,47 @@ mod runtime {
                 _ => "",
             };
             let height = self.start_height.as_ref().or(self.height.as_ref());
+            let structure_type = structure_type(&self.structure_type);
+            if structure_type == StructureType::RuinedPortal
+                && (self.setups.is_empty()
+                    || self.setups.iter().any(|setup| {
+                        !(0.0..=1.0).contains(&setup.air_pocket_probability)
+                            || !(0.0..=1.0).contains(&setup.mossiness)
+                            || !setup.weight.is_finite()
+                            || setup.weight <= 0.0
+                    }))
+            {
+                return Err("invalid ruined portal setups".into());
+            }
+            let setups = self
+                .setups
+                .into_iter()
+                .map(|setup| RuinedPortalSetup {
+                    placement: match setup.placement {
+                        RuinedPortalPlacementJson::OnLandSurface => {
+                            RuinedPortalPlacement::OnLandSurface
+                        }
+                        RuinedPortalPlacementJson::PartlyBuried => {
+                            RuinedPortalPlacement::PartlyBuried
+                        }
+                        RuinedPortalPlacementJson::OnOceanFloor => {
+                            RuinedPortalPlacement::OnOceanFloor
+                        }
+                        RuinedPortalPlacementJson::InMountain => RuinedPortalPlacement::InMountain,
+                        RuinedPortalPlacementJson::Underground => {
+                            RuinedPortalPlacement::Underground
+                        }
+                        RuinedPortalPlacementJson::InNether => RuinedPortalPlacement::InNether,
+                    },
+                    air_pocket_probability: setup.air_pocket_probability,
+                    mossiness: setup.mossiness,
+                    overgrown: setup.overgrown,
+                    vines: setup.vines,
+                    can_be_cold: setup.can_be_cold,
+                    replace_with_blackstone: setup.replace_with_blackstone,
+                    weight: setup.weight,
+                })
+                .collect();
             Ok(Structure {
                 biomes,
                 step: generation_step(&self.step)?,
@@ -1138,7 +1227,8 @@ mod runtime {
                 biome_temp: self.biome_temp.map(leak),
                 cluster_probability: self.cluster_probability,
                 large_probability: self.large_probability,
-                structure_type: structure_type(&self.structure_type),
+                setups: leak_slice(setups),
+                structure_type,
             })
         }
     }
