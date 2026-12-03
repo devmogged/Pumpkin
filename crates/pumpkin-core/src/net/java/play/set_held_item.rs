@@ -22,6 +22,15 @@ impl JavaClient {
         }
 
         let inv = player.inventory();
+        if slot != previous_slot
+            && player
+                .living_entity
+                .content_use_slot
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != u8::MAX
+        {
+            player.living_entity.clear_active_hand();
+        }
         inv.set_selected_slot(slot);
         let stack = inv.held_item();
         let equipment = &[(EquipmentSlot::MAIN_HAND, stack)];
