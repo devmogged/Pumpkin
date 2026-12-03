@@ -1495,6 +1495,14 @@ pub fn default_passenger_attachment_point(
 
 /// Moves `passenger` onto its seat on `vehicle`.
 pub fn position_rider(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) {
+    position_rider_with(vehicle, passenger, Entity::set_pos);
+}
+
+fn position_rider_with(
+    vehicle: &dyn EntityBase,
+    passenger: &dyn EntityBase,
+    move_to: impl FnOnce(&Entity, Vector3<f64>),
+) -> bool {
     let vehicle_entity = vehicle.get_entity();
     let passenger_entity = passenger.get_entity();
     let Some(index) = vehicle_entity
@@ -1504,14 +1512,14 @@ pub fn position_rider(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) {
         .iter()
         .position(|other| other.get_entity().entity_id == passenger_entity.entity_id)
     else {
-        return;
+        return false;
     };
     let Some(seat) = vehicle_entity
         .custom_seat_for_passenger(passenger_entity.entity_id, index)
         .or_else(|| vehicle.passenger_attachment_point(passenger, index))
         .or_else(|| default_passenger_attachment_point(vehicle, index))
     else {
-        return;
+        return false;
     };
     let offset = passenger
         .vehicle_attachment_point(vehicle)
@@ -1519,8 +1527,68 @@ pub fn position_rider(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) {
             let (own, own_scale) = attachments_of(passenger);
             attachment_point(own.vehicle, own_scale, passenger_entity.yaw.load())
         });
-    passenger_entity.set_pos(vehicle_entity.pos.load() + seat - offset);
+    move_to(passenger_entity, vehicle_entity.pos.load() + seat - offset);
     vehicle.on_rider_positioned(passenger);
+    true
+}
+
+/// Teleports a mounted entity and its riders within the same world, preserving their seats.
+/// The callback runs after the vehicle's position sync and before the riders' corrections.
+pub fn teleport_with_passengers(
+    vehicle: &dyn EntityBase,
+    position: Vector3<f64>,
+    after_vehicle: impl FnOnce(),
+) -> bool {
+    let entity = vehicle.get_entity();
+    let passengers = entity
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if passengers.is_empty() || entity.is_removed() || vehicle.get_player().is_some() {
+        return false;
+    }
+    let world = entity.world.load_full();
+    snap_teleport(entity, position, &world);
+    after_vehicle();
+    sync_teleported_riders(vehicle, &passengers, &world);
+    true
+}
+
+fn snap_teleport(entity: &Entity, position: Vector3<f64>, world: &World) {
+    entity.set_pos(position);
+    entity.last_pos.store(position);
+    entity.velocity_dirty.store(true, Relaxed);
+    entity.mark_hurt();
+    if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
+        tracked.sync_teleport_position(world);
+    }
+}
+
+fn sync_teleported_riders(
+    vehicle: &dyn EntityBase,
+    passengers: &[Arc<dyn EntityBase>],
+    world: &World,
+) {
+    for passenger in passengers {
+        if position_rider_with(vehicle, passenger.as_ref(), |entity, position| {
+            if let Some(player) = passenger.get_player() {
+                player.teleport_internal(position, entity.yaw.load(), entity.pitch.load());
+                entity.last_pos.store(position);
+                entity.mark_hurt();
+            } else {
+                snap_teleport(entity, position, world);
+            }
+        }) {
+            let riders = passenger
+                .get_entity()
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            sync_teleported_riders(passenger.as_ref(), &riders, world);
+        }
+    }
 }
 
 /// Places every rider of `vehicle`, and their riders, after the vehicle has moved.

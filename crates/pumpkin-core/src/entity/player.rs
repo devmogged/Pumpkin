@@ -5394,9 +5394,6 @@ impl Player {
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
-        // This is the ultra special magic code used to create the teleport id
-        // This returns the old value
-        // This operation wraps around on overflow.
         let Some(server) = self.world().server.upgrade() else {
             return;
         };
@@ -5412,7 +5409,11 @@ impl Player {
                 return;
             }
         }
+        self.teleport_internal(position, yaw, pitch);
+    }
 
+    /// Sends the connection correction for an already accepted teleport.
+    pub(crate) fn teleport_internal(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
         let i = self.teleport_id_count.fetch_add(1, Ordering::Relaxed);
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = i + 1;
