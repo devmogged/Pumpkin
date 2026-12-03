@@ -24,7 +24,7 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player, weak_slot:
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
-    amount: Mutex<u32>,
+    value_count: Mutex<(u32, u32)>,
     health: AtomicI32,
     orb_age: AtomicU32,
     following_player: WeakSlot<Player>,
@@ -36,26 +36,34 @@ impl ExperienceOrbEntity {
         if self.orb_age.load(Ordering::Relaxed) <= 2 {
             return 0;
         }
-        self.experience_snapshot().map_or(0, |(value, _)| value)
+        self.experience_snapshot()
+            .and_then(|(value, count)| value.checked_mul(count))
+            .unwrap_or_default()
     }
 
     /// Consume a live orb of the expected value without awarding player XP.
     /// The world removal claim is also used by native player pickup.
     pub fn try_absorb(&self, expected: u32) -> bool {
-        if expected == 0 || self.pickup_value() != expected {
+        if expected == 0 || self.orb_age.load(Ordering::Relaxed) <= 2 {
             return false;
         }
-        self.try_debit((expected, 1), u64::from(expected), || {})
+        let Some(snapshot) = self.experience_snapshot() else {
+            return false;
+        };
+        if snapshot.0.checked_mul(snapshot.1) != Some(expected) {
+            return false;
+        }
+        self.try_debit(snapshot, u64::from(expected), || {})
     }
 
     /// Read the live per-unit value and count without requiring pickup grace.
     pub fn experience_snapshot(&self) -> Option<(u32, u32)> {
-        let amount = self.amount.try_lock().ok()?;
+        let value_count = self.value_count.try_lock().ok()?;
         let world = self.entity.world.load();
-        if *amount == 0 || !self.is_registered(&world) {
+        if value_count.0 == 0 || value_count.1 == 0 || !self.is_registered(&world) {
             return None;
         }
-        Some((*amount, 1))
+        Some(*value_count)
     }
 
     fn is_registered(&self, world: &World) -> bool {
@@ -71,29 +79,68 @@ impl ExperienceOrbEntity {
     }
 
     fn try_debit(&self, expected: (u32, u32), debit: u64, on_pickup: impl FnOnce()) -> bool {
-        if expected.0 == 0 || expected.1 != 1 || debit == 0 || debit > u64::from(expected.0) {
+        let total = u64::from(expected.0) * u64::from(expected.1);
+        if debit == 0 || debit > total {
             return false;
         }
-        let world = self.entity.world.load();
+        let world = self.entity.world.load_full();
         let Some(_gate) = world.try_entity_checkpoint() else {
             return false;
         };
-        let Ok(mut amount) = self.amount.try_lock() else {
+        let Ok(mut value_count) = self.value_count.try_lock() else {
             return false;
         };
-        if *amount != expected.0 || !self.is_registered(&world) {
+        if *value_count != expected || !self.is_registered(&world) {
             return false;
         }
-        if debit == u64::from(*amount) {
-            return world.discard_entity_with(self, on_pickup);
+        if debit == total {
+            return world.discard_entity_with(self, || {
+                drop(value_count);
+                on_pickup();
+            });
         }
-        let Some(_mutation) = self.entity.try_checkpoint_mutation() else {
+        let Some(mutation) = self.entity.try_checkpoint_mutation() else {
             return false;
         };
         if !self.is_registered(&world) {
             return false;
         }
-        *amount -= debit as u32;
+        let remaining = total - debit;
+        let value = u64::from(expected.0);
+        let count = (remaining / value) as u32;
+        let tail = (remaining % value) as u32;
+        if count == 0 {
+            *value_count = (tail, 1);
+        } else {
+            // Keep untouched units at their original value. A fractional unit
+            // needs its own entity because vanilla stacks have one shared value.
+            if tail != 0 {
+                let split = Arc::new(Self::new(
+                    Entity::new(
+                        world.clone(),
+                        self.entity.pos.load(),
+                        &EntityType::EXPERIENCE_ORB,
+                    ),
+                    tail,
+                ));
+                split.entity.set_velocity(self.entity.velocity.load());
+                split
+                    .orb_age
+                    .store(self.orb_age.load(Ordering::Relaxed), Ordering::Relaxed);
+                split
+                    .health
+                    .store(self.health.load(Ordering::Relaxed), Ordering::Relaxed);
+                split.init_data_tracker();
+                // This publishes an existing balance, not a new XP award.
+                // A cancellable spawn event could destroy the remainder.
+                if !world.add_entity_silent(split) {
+                    return false;
+                }
+            }
+            *value_count = (expected.0, count);
+        }
+        drop(value_count);
+        drop(mutation);
         on_pickup();
         true
     }
@@ -105,7 +152,7 @@ impl ExperienceOrbEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
-            amount: Mutex::new(amount),
+            value_count: Mutex::new((amount, 1)),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
             orb_age: AtomicU32::new(0),
             following_player: WeakSlot::new(),
@@ -329,11 +376,12 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
-        let amount = self
-            .amount
+        let value_count = self
+            .value_count
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        nbt.put_short("Value", *amount as i16);
+        nbt.put_short("Value", value_count.0 as i16);
+        nbt.put_int("Count", value_count.1 as i32);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -342,13 +390,18 @@ impl EntityBase for ExperienceOrbEntity {
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
             Ordering::Relaxed,
         );
+        let mut value_count = self
+            .value_count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(value) = nbt.get_short("Value") {
-            *self
-                .amount
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                u32::try_from(value).unwrap_or_default();
+            value_count.0 = u32::try_from(value).unwrap_or_default();
         }
+        value_count.1 = nbt
+            .get_int("Count")
+            .and_then(|count| u32::try_from(count).ok())
+            .filter(|&count| count > 0)
+            .unwrap_or(1);
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
