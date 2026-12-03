@@ -7210,6 +7210,13 @@ impl World {
             flags.insert(BlockFlags::SKIP_DROPS);
         }
 
+        let loot_preimage = if !flags.contains(BlockFlags::SKIP_DROPS)
+            && cause.is_none_or(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
+        {
+            crate::block::BlockLootPreimage::capture(self, position, broken_block_state.id)
+        } else {
+            None
+        };
         let broken_block_state =
             crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
                 self,
@@ -7246,7 +7253,9 @@ impl World {
                 killed_by_player: Some(cause.is_some()),
                 ..Default::default()
             };
-            crate::block::drop_loot(self, broken_block, position, true, &params);
+            crate::block::drop_loot_with_preimage(
+                self, broken_block, position, true, &params, loot_preimage,
+            );
         }
 
         let block_entity = cause
