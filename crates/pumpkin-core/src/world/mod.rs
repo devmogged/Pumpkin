@@ -7254,7 +7254,12 @@ impl World {
                 ..Default::default()
             };
             crate::block::drop_loot_with_preimage(
-                self, broken_block, position, true, &params, loot_preimage,
+                self,
+                broken_block,
+                position,
+                true,
+                &params,
+                loot_preimage,
             );
         }
 
