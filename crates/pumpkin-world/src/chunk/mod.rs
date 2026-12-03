@@ -70,6 +70,51 @@ pub enum CompressionError {
 
 pub mod post_processing;
 
+/// Persisted snapshot of generated structure starts referenced by a chunk.
+pub const STRUCTURE_BOUNDS_TAG: &str = "PumpkinStructureBounds";
+
+pub(crate) fn encode_structure_bounds<'a>(
+    collectors: impl IntoIterator<
+        Item = (
+            pumpkin_data::structures::StructureKeys,
+            &'a std::sync::Mutex<
+                crate::generation::structure::structures::StructurePiecesCollector,
+            >,
+        ),
+    >,
+) -> Vec<pumpkin_nbt::tag::NbtTag> {
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_util::math::block_box::BlockBox;
+
+    fn coordinates(b: BlockBox) -> [i32; 6] {
+        [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]
+    }
+
+    let mut seen = FxHashSet::default();
+    let mut entries = Vec::new();
+    for (key, collector) in collectors {
+        let mut guard = collector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.pieces.is_empty() {
+            continue;
+        }
+        let bounds = guard.get_adjusted_bounding_box(&key);
+        if !seen.insert((key, bounds)) {
+            continue;
+        }
+        let mut boxes = coordinates(bounds).to_vec();
+        for piece in &guard.pieces {
+            boxes.extend(coordinates(piece.bounding_box()));
+        }
+        let mut entry = NbtCompound::new();
+        entry.put_string("id", key.to_name().to_owned());
+        entry.put("boxes", NbtTag::IntArray(boxes));
+        entries.push(NbtTag::Compound(entry));
+    }
+    entries
+}
+
 /// Cached structure and piece bounding boxes for structures with `spawn_overrides` intersecting a chunk.
 #[derive(Clone, Debug)]
 pub struct ChunkStructureBounds {
