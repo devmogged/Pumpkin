@@ -1804,6 +1804,7 @@ pub struct Entity {
     custom_seats: std::sync::Mutex<Vec<Option<[f64; 3]>>>,
     stable_seats: std::sync::Mutex<Option<StableSeats>>,
     custom_dismount: std::sync::Mutex<Vec<[f64; 3]>>,
+    ground_side_dismount: AtomicBool,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     /// The entity this entity is attached/leashed to (if any)
@@ -2118,6 +2119,7 @@ impl Entity {
             custom_seats: std::sync::Mutex::new(Vec::new()),
             stable_seats: std::sync::Mutex::new(None),
             custom_dismount: std::sync::Mutex::new(Vec::new()),
+            ground_side_dismount: AtomicBool::new(false),
             vehicle: std::sync::Mutex::new(None),
             leashed_to: std::sync::Mutex::new(None),
             delayed_leash: std::sync::Mutex::new(None),
@@ -6193,6 +6195,12 @@ impl Entity {
             .custom_dismount
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = offsets;
+        self.ground_side_dismount.store(false, Relaxed);
+    }
+
+    /// Use the native horse-style side search with live rider and vehicle bounds.
+    pub fn set_ground_side_dismount(&self) {
+        self.ground_side_dismount.store(true, Relaxed);
     }
 
     fn custom_dismount_position(&self, passenger: &Self, world: &World) -> Option<Vector3<f64>> {
@@ -6797,6 +6805,11 @@ impl Entity {
                     } else {
                         None
                     }
+                })
+                .or_else(|| {
+                    (self.ground_side_dismount.load(Relaxed)
+                        && passenger.get_living_entity().is_some())
+                    .then(|| dismount_helper::horse_dismount_location(self, passenger.as_ref()))
                 })
                 .or_else(|| self.custom_dismount_position(passenger_entity, &world))
                 .unwrap_or_else(|| {
