@@ -31,6 +31,12 @@ impl std::hash::Hash for ItemComponents {
 }
 
 impl ItemComponents {
+    /// Construct a hover component patch from the item stack codec's NBT.
+    #[must_use]
+    pub fn from_nbt(compound: &pumpkin_nbt::NbtCompound) -> Self {
+        Self(super::nbt_compound_to_json(compound))
+    }
+
     /// The components as an NBT compound, as the network writes them.
     #[must_use]
     pub fn to_nbt(&self) -> pumpkin_nbt::tag::NbtTag {

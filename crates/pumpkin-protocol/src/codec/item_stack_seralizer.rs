@@ -40,6 +40,33 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     Cow::Owned(view)
 }
 
+/// Build chat hover data using the same client-visible stack as packet encoding.
+#[must_use]
+pub fn item_hover_event(stack: &ItemStack, count: i32) -> pumpkin_util::text::hover::HoverEvent {
+    use pumpkin_util::text::hover::{HoverEvent, ItemComponents};
+
+    let view = vanilla_stack(stack);
+    let mut components = pumpkin_nbt::NbtCompound::new();
+    for (id, data) in &view.patch {
+        if !id.is_persistent() {
+            continue;
+        }
+        if let Some(data) = data {
+            components.put(id.to_name(), data.write_data());
+        } else {
+            components.put(
+                &format!("!{}", id.to_name()),
+                NbtTag::Compound(pumpkin_nbt::NbtCompound::new()),
+            );
+        }
+    }
+    HoverEvent::ShowItem {
+        id: view.item.identifier(),
+        count: Some(count),
+        components: (!components.is_empty()).then(|| ItemComponents::from_nbt(&components)),
+    }
+}
+
 pub(super) fn restore_content_item(mut stack: ItemStack) -> ItemStack {
     if let Some(model) = stack.get_data_component::<ItemModelImpl>()
         && let Some(item) = Item::from_registry_key(&model.id)
@@ -1024,6 +1051,41 @@ mod content_tests {
         let tool = ItemStack::new(1, tool);
         let wire_tool = vanilla_stack(&tool).into_owned();
         assert_eq!(wire_tool.item, &Item::IRON_PICKAXE);
+        let pumpkin_util::text::hover::HoverEvent::ShowItem {
+            id,
+            count,
+            components: Some(components),
+        } = item_hover_event(&tool, 7)
+        else {
+            panic!("native item hover must contain projected components");
+        };
+        assert_eq!(id, "minecraft:iron_pickaxe");
+        assert_eq!(count, Some(7));
+        assert_eq!(components.0["minecraft:custom_name"], "Tool");
+        assert_eq!(components.0["minecraft:item_model"], "test:tool");
+        assert_eq!(components.0["minecraft:max_stack_size"], 3);
+        assert_eq!(components.0["minecraft:max_damage"], 1950);
+
+        let mut renamed = tool.clone();
+        renamed.set_custom_name("Renamed tool".to_owned());
+        let pumpkin_util::text::hover::HoverEvent::ShowItem {
+            components: Some(components),
+            ..
+        } = item_hover_event(&renamed, 1)
+        else {
+            panic!("renamed native item hover must contain projected components");
+        };
+        assert_eq!(components.0["minecraft:custom_name"], "Renamed tool");
+        assert!(tool.patch.is_empty());
+
+        assert_eq!(
+            item_hover_event(&ItemStack::new(1, &Item::PAPER), 1),
+            pumpkin_util::text::hover::HoverEvent::ShowItem {
+                id: Item::PAPER.identifier(),
+                count: Some(1),
+                components: None,
+            }
+        );
         assert_eq!(tool.get_max_stack_size(), 1);
         assert_eq!(wire_tool.get_max_stack_size(), 3);
         assert!(
