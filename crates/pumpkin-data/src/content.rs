@@ -67,12 +67,45 @@ pub struct StateDefinition {
     pub luminance: Option<u8>,
     /// Optional exact native face/center support flags; independent of template geometry.
     pub face_support: Option<u8>,
+    pub predicates: StatePredicates,
     /// Optional policy for water insertion into this exact dry state.
     pub water_fill: Option<bool>,
     pub random_ticks: bool,
     pub carrier: BlockStateId,
     pub carrier_replacement: Option<BlockStateId>,
     pub shape: Vec<BoundingBox>,
+}
+
+/// Independent overrides of the native template's state predicates.
+#[derive(Clone, Debug, Default)]
+pub struct StatePredicates {
+    pub piston: Option<crate::block_state::PistonBehavior>,
+    pub opacity: Option<u8>,
+    pub solid: Option<bool>,
+    pub conductor: Option<bool>,
+    pub solid_render: Option<bool>,
+    pub can_occlude: Option<bool>,
+}
+
+impl StatePredicates {
+    pub fn apply(&self, state: &mut BlockState) -> io::Result<()> {
+        if let Some(opacity) = self.opacity {
+            if opacity > 15 {
+                return Err(invalid("invalid custom block opacity"));
+            }
+            state.opacity = opacity;
+        }
+        if let Some(piston) = &self.piston {
+            state.piston_behavior = piston.clone();
+        }
+        state.set_physics_predicates(
+            self.solid,
+            self.conductor,
+            self.solid_render,
+            self.can_occlude,
+        );
+        Ok(())
+    }
 }
 
 /// Recognize a pane state from its physical template, independently of its wire carrier.
@@ -333,6 +366,7 @@ impl Registry {
                     }
                     physical.luminance = luminance;
                 }
+                state.predicates.apply(&mut physical)?;
                 if let Some(mask) = state.face_support {
                     physical.side_flags = mask;
                 }
