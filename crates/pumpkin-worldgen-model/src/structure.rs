@@ -1108,10 +1108,7 @@ mod runtime {
         }
     }
 
-    fn spawn_override(
-        category: &str,
-        spawn: super::SpawnOverrideStruct,
-    ) -> Option<SpawnOverride> {
+    fn spawn_override(category: &str, spawn: super::SpawnOverrideStruct) -> Option<SpawnOverride> {
         use pumpkin_data::entity::MobCategory;
         let category = match category {
             "monster" => &MobCategory::MONSTER,
