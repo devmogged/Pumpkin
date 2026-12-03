@@ -1,6 +1,6 @@
 use core::f32;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicI32, AtomicU32, Ordering},
 };
 
@@ -24,7 +24,7 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player, weak_slot:
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
-    amount: u32,
+    amount: Mutex<u32>,
     health: AtomicI32,
     orb_age: AtomicU32,
     following_player: WeakSlot<Player>,
@@ -33,11 +33,10 @@ pub struct ExperienceOrbEntity {
 impl ExperienceOrbEntity {
     /// Experience available to an eligible non-player collector after the spawn grace period.
     pub fn pickup_value(&self) -> u32 {
-        if self.orb_age.load(Ordering::Relaxed) > 2 && self.entity.is_alive() {
-            self.amount
-        } else {
-            0
+        if self.orb_age.load(Ordering::Relaxed) <= 2 {
+            return 0;
         }
+        self.experience_snapshot().map_or(0, |(value, _)| value)
     }
 
     /// Consume a live orb of the expected value without awarding player XP.
@@ -46,17 +45,57 @@ impl ExperienceOrbEntity {
         if expected == 0 || self.pickup_value() != expected {
             return false;
         }
+        self.try_debit((expected, 1), u64::from(expected), || {})
+    }
+
+    /// Read the live per-unit value and count without requiring pickup grace.
+    pub fn experience_snapshot(&self) -> Option<(u32, u32)> {
+        let amount = self.amount.try_lock().ok()?;
+        let world = self.entity.world.load();
+        if *amount == 0 || !self.is_registered(&world) {
+            return None;
+        }
+        Some((*amount, 1))
+    }
+
+    fn is_registered(&self, world: &World) -> bool {
+        self.entity.is_alive()
+            && world
+                .get_entity_by_id(self.entity.entity_id)
+                .is_some_and(|entity| std::ptr::eq(entity.get_entity(), &self.entity))
+    }
+
+    /// Consume an exact amount of XP if the live value and count still match.
+    pub fn try_debit_experience(&self, expected: (u32, u32), debit: u64) -> bool {
+        self.try_debit(expected, debit, || {})
+    }
+
+    fn try_debit(&self, expected: (u32, u32), debit: u64, on_pickup: impl FnOnce()) -> bool {
+        if expected.0 == 0 || expected.1 != 1 || debit == 0 || debit > u64::from(expected.0) {
+            return false;
+        }
         let world = self.entity.world.load();
         let Some(_gate) = world.try_entity_checkpoint() else {
             return false;
         };
-        if !world
-            .get_entity_by_id(self.entity.entity_id)
-            .is_some_and(|entity| std::ptr::eq(entity.get_entity(), &self.entity))
-        {
+        let Ok(mut amount) = self.amount.try_lock() else {
+            return false;
+        };
+        if *amount != expected.0 || !self.is_registered(&world) {
             return false;
         }
-        world.discard_entity_with(self, || {})
+        if debit == u64::from(*amount) {
+            return world.discard_entity_with(self, on_pickup);
+        }
+        let Some(_mutation) = self.entity.try_checkpoint_mutation() else {
+            return false;
+        };
+        if !self.is_registered(&world) {
+            return false;
+        }
+        *amount -= debit as u32;
+        on_pickup();
+        true
     }
 
     const AIR_DRAG: f32 = 0.98;
@@ -66,7 +105,7 @@ impl ExperienceOrbEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
-            amount,
+            amount: Mutex::new(amount),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
             orb_age: AtomicU32::new(0),
             following_player: WeakSlot::new(),
@@ -290,6 +329,11 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
+        let amount = self
+            .amount
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        nbt.put_short("Value", *amount as i16);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -298,6 +342,13 @@ impl EntityBase for ExperienceOrbEntity {
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
             Ordering::Relaxed,
         );
+        if let Some(value) = nbt.get_short("Value") {
+            *self
+                .amount
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                u32::try_from(value).unwrap_or_default();
+        }
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -418,11 +469,12 @@ impl EntityBase for ExperienceOrbEntity {
             false
         };
         if can_pickup
-            && self.entity.world.load().discard_entity_with(self, || {
+            && let Some(expected) = self.experience_snapshot()
+            && self.try_debit(expected, u64::from(expected.0), || {
                 player.living_entity.pickup(&self.entity, 1);
             })
         {
-            let amount = self.amount as i32;
+            let amount = expected.0 as i32;
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);
