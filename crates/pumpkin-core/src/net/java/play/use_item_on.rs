@@ -124,6 +124,12 @@ impl JavaClient {
         let Some(use_clicked_block) = pre_use_block_interaction(
             &pre_result,
             sneaking && (!held_item_empty || !off_hand_item_empty),
+            || {
+                server
+                    .block_registry
+                    .get_pumpkin_block(block.id)
+                    .is_some_and(|behaviour| behaviour.allows_sneak_use(block))
+            },
         ) else {
             if pre_result.consumes_action() || !item.are_equal(&before) {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
@@ -296,12 +302,13 @@ impl JavaClient {
 }
 
 // None ends dispatch; Some continues item use and selects whether block use runs first.
-const fn pre_use_block_interaction(
+fn pre_use_block_interaction(
     result: &BlockActionResult,
     sneaking_with_item: bool,
+    allows_sneak_use: impl FnOnce() -> bool,
 ) -> Option<bool> {
     match result {
-        BlockActionResult::Pass => Some(!sneaking_with_item),
+        BlockActionResult::Pass => Some(!sneaking_with_item || allows_sneak_use()),
         BlockActionResult::SkipBlockUse => Some(false),
         _ => None,
     }
@@ -314,20 +321,24 @@ mod tests {
     #[test]
     fn pre_use_can_skip_block_interaction_without_ending_item_use() {
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, false),
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, false, || true),
             Some(false)
         );
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, true),
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, true, || true),
             Some(false)
         );
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::Pass, false),
+            pre_use_block_interaction(&BlockActionResult::Pass, false, || false),
             Some(true)
         );
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::Pass, true),
+            pre_use_block_interaction(&BlockActionResult::Pass, true, || false),
             Some(false)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::Pass, true, || true),
+            Some(true)
         );
         for result in [
             BlockActionResult::Success,
@@ -337,7 +348,8 @@ mod tests {
             BlockActionResult::Fail,
             BlockActionResult::PassToDefaultBlockAction,
         ] {
-            assert_eq!(pre_use_block_interaction(&result, false), None);
+            assert_eq!(pre_use_block_interaction(&result, false, || true), None);
+            assert_eq!(pre_use_block_interaction(&result, true, || true), None);
         }
     }
 }
