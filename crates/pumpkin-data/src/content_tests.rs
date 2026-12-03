@@ -1,5 +1,6 @@
 use super::{
     Block, BlockDefinition, BlockMaterial, Item, ItemDefinition, Registry, StateDefinition,
+    pane_state_template,
 };
 
 #[test]
@@ -247,38 +248,62 @@ fn pane_family_uses_physical_templates_not_wire_carriers() -> Result<(), Box<dyn
     let world = tempfile::tempdir()?;
     let file = world.path().join("registry.dat");
     let mut pane = definition("test:paper_pane");
-    pane.states = Block::GLASS_PANE
-        .states
-        .iter()
-        .map(|physical| StateDefinition {
-            properties: OakFenceLikeProperties::from_state_id(physical.id)
-                .to_props()
-                .iter()
-                .map(|prop| (prop.key_str().to_owned(), prop.value_str().to_owned()))
-                .collect(),
-            physical,
-            luminance: None,
-            face_support: None,
-            water_fill: None,
-            random_ticks: false,
-            carrier: Block::NOTE_BLOCK.default_state.id,
-            carrier_replacement: None,
-            shape: Vec::new(),
-        })
-        .collect();
+    let pane_states = |template: &'static Block| {
+        template
+            .states
+            .iter()
+            .map(|physical| StateDefinition {
+                properties: OakFenceLikeProperties::from_state_id(physical.id)
+                    .to_props()
+                    .iter()
+                    .map(|prop| (prop.key_str().to_owned(), prop.value_str().to_owned()))
+                    .collect(),
+                physical,
+                luminance: None,
+                face_support: None,
+                water_fill: None,
+                random_ticks: false,
+                carrier: Block::NOTE_BLOCK.default_state.id,
+                carrier_replacement: None,
+                shape: Vec::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+    pane.states = pane_states(&Block::GLASS_PANE);
+    let mut bars = definition("test:metal_bars");
+    bars.states = pane_states(&Block::IRON_BARS);
+    assert_eq!(bars.states.len(), 32);
+    for state in &bars.states {
+        assert!(pane_state_template(
+            state.physical.id,
+            &state.properties,
+            true
+        ));
+        assert!(!pane_state_template(
+            state.physical.id,
+            &state.properties,
+            false
+        ));
+        let mut wrong = state.properties.clone();
+        let north = wrong.get_mut("north").ok_or("missing north property")?;
+        *north = (north.as_str() != "true").to_string();
+        assert!(!pane_state_template(state.physical.id, &wrong, true));
+    }
     let mut nonpane = definition("test:nonpane");
     nonpane.states[0].carrier = Block::GLASS_PANE.default_state.id;
     let mut partial = definition("test:partial");
     let first = &pane.states[0];
     partial.states[0].physical = first.physical;
     partial.states[0].properties = first.properties.clone();
-    let registry = Registry::open(&file, &[pane, nonpane, partial], &[])?;
-    let pane = registry.block("test:paper_pane").ok_or("missing pane")?;
-    assert!(pane.states.iter().all(|state| {
-        registry
-            .state(state.id.as_u32())
-            .is_some_and(|entry| entry.pane)
-    }));
+    let registry = Registry::open(&file, &[pane, bars, nonpane, partial], &[])?;
+    for name in ["test:paper_pane", "test:metal_bars"] {
+        let pane = registry.block(name).ok_or("missing pane")?;
+        assert!(pane.states.iter().all(|state| {
+            registry
+                .state(state.id.as_u32())
+                .is_some_and(|entry| entry.pane)
+        }));
+    }
     for name in ["test:nonpane", "test:partial"] {
         let block = registry.block(name).ok_or("missing negative control")?;
         assert!(
