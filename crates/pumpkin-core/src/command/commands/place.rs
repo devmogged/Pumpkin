@@ -1,6 +1,6 @@
 use pumpkin_data::noise_settings::NoiseSettings;
 use pumpkin_data::placed_feature::PlacedFeature as PlacedFeatureKey;
-use pumpkin_data::structures::{Structure, StructureKeys, StructureType};
+use pumpkin_data::structures::{Structure, StructureKeys};
 use pumpkin_data::translation;
 use pumpkin_data::{Block, BlockStateId, Mirror, Rotation};
 use pumpkin_util::identifier::Identifier;
@@ -293,226 +293,133 @@ impl CommandExecutor for PlaceStructureExecutor {
             BlockPos::new(p.x as i32, p.y as i32, p.z as i32)
         });
 
-        let seed = hash_block_pos(block_pos.0.x, block_pos.0.y, block_pos.0.z) as u64;
-
         let (_piece_count, placer) = {
             let world_gen = context.world().level.world_gen();
-            let settings = NoiseSettings::from_dimension(world_gen.dimension());
+            let seed = world_gen.seed();
+            let position = pumpkin_world::generation::structure::generate_command_structure(
+                &key, structure, &world_gen, block_pos,
+            )
+            .ok_or_else(|| {
+                STRUCTURE_INVALID
+                    .create_without_context(TextComponent::text(structure_name.clone()))
+            })?;
+            let mut collector = position
+                .collector
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let piece_count = collector.pieces.len();
 
-            if structure.structure_type == StructureType::Jigsaw {
-                let pool = structure.start_pool.ok_or_else(|| {
-                    STRUCTURE_INVALID
-                        .create_without_context(TextComponent::text(structure_name.clone()))
-                })?;
-                let size = structure.size.ok_or_else(|| {
-                    STRUCTURE_INVALID
-                        .create_without_context(TextComponent::text(structure_name.clone()))
-                })?;
+            let mut placer = WorldBlockPlacer::new(context.world());
 
-                let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(seed));
-                let pool_alias_lookup =
-                    PoolAliasLookup::from_bindings(structure.pool_aliases, &mut random);
-
-                let position = JigsawPlacement::add_pieces(
-                    &mut StructureGeneratorContext {
-                        seed: seed as i64,
-                        chunk_x: block_pos.0.x >> 4,
-                        chunk_z: block_pos.0.z >> 4,
-                        random,
-                        sea_level: settings.sea_level,
-                        min_y: (settings.shape.min_y as i32).max(world_gen.dimension().min_y),
-                        height: settings
-                            .shape
-                            .height
-                            .min(world_gen.dimension().height as u16),
-                        height_sampler: None,
-                        structure_key: Some(key),
-                    },
-                    pool,
-                    structure.start_jigsaw_name,
-                    size,
-                    block_pos,
-                    structure.use_expansion_hack.unwrap_or(false),
-                    structure.project_start_to_heightmap.is_some(),
-                    &structure
-                        .max_distance_from_center
-                        .unwrap_or(MaxDistance::new(128)),
-                    DimensionPadding::ZERO,
-                    LiquidSettings::ApplyWaterlog,
-                    &pool_alias_lookup,
-                )
-                .ok_or_else(|| {
-                    JIGSAW_FAILED
-                        .create_without_context(TextComponent::text(structure_name.clone()))
-                })?;
-
-                let collector = position
-                    .collector
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let piece_count = collector.pieces.len();
-
-                let mut placer = WorldBlockPlacer::new(context.world());
-                for piece in &collector.pieces {
-                    if let Some(jigsaw_piece) =
-                        piece.as_any().downcast_ref::<PoolElementStructurePiece>()
-                    {
-                        place_pool_element_templates(jigsaw_piece, &mut placer, None, false);
-                    }
+            for piece in &collector.pieces {
+                if let Some(jigsaw_piece) =
+                    piece.as_any().downcast_ref::<PoolElementStructurePiece>()
+                {
+                    place_pool_element_templates(jigsaw_piece, &mut placer, None, false);
                 }
+            }
 
-                (piece_count, placer)
-            } else {
-                let random = RandomGenerator::Legacy(LegacyRand::from_seed(seed));
+            let has_non_jigsaw = collector.pieces.iter().any(|p| {
+                p.as_any()
+                    .downcast_ref::<PoolElementStructurePiece>()
+                    .is_none()
+            });
 
-                let position = pumpkin_world::generation::structure::generate_structure_position(
-                    &key,
-                    structure,
-                    StructureGeneratorContext {
-                        seed: seed as i64,
-                        chunk_x: block_pos.0.x >> 4,
-                        chunk_z: block_pos.0.z >> 4,
-                        random,
-                        sea_level: settings.sea_level,
-                        min_y: (settings.shape.min_y as i32).max(world_gen.dimension().min_y),
-                        height: settings
-                            .shape
-                            .height
-                            .min(world_gen.dimension().height as u16),
-                        height_sampler: None,
-                        structure_key: Some(key),
-                    },
-                )
-                .ok_or_else(|| {
-                    STRUCTURE_INVALID
-                        .create_without_context(TextComponent::text(structure_name.clone()))
-                })?;
+            if has_non_jigsaw {
+                let reg = CommandBlockRegistry;
 
-                let mut collector = position
-                    .collector
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let piece_count = collector.pieces.len();
-
-                let mut placer = WorldBlockPlacer::new(context.world());
+                let mut min_x = i32::MAX;
+                let mut min_z = i32::MAX;
+                let mut max_x = i32::MIN;
+                let mut max_z = i32::MIN;
 
                 for piece in &collector.pieces {
-                    if let Some(jigsaw_piece) =
-                        piece.as_any().downcast_ref::<PoolElementStructurePiece>()
-                    {
-                        place_pool_element_templates(jigsaw_piece, &mut placer, None, false);
-                    }
-                }
-
-                let has_non_jigsaw = collector.pieces.iter().any(|p| {
-                    p.as_any()
+                    if piece
+                        .as_any()
                         .downcast_ref::<PoolElementStructurePiece>()
                         .is_none()
-                });
-
-                if has_non_jigsaw {
-                    let reg = CommandBlockRegistry;
-
-                    let mut min_x = i32::MAX;
-                    let mut min_z = i32::MAX;
-                    let mut max_x = i32::MIN;
-                    let mut max_z = i32::MIN;
-
-                    for piece in &collector.pieces {
-                        if piece
-                            .as_any()
-                            .downcast_ref::<PoolElementStructurePiece>()
-                            .is_none()
-                        {
-                            let bb = piece.bounding_box();
-                            min_x = min_x.min(bb.min.x);
-                            min_z = min_z.min(bb.min.z);
-                            max_x = max_x.max(bb.max.x);
-                            max_z = max_z.max(bb.max.z);
-                        }
-                    }
-
-                    let start_cx = min_x >> 4;
-                    let end_cx = max_x >> 4;
-                    let start_cz = min_z >> 4;
-                    let end_cz = max_z >> 4;
-
-                    for cx in start_cx..=end_cx {
-                        for cz in start_cz..=end_cz {
-                            let mut chunk = ProtoChunk::new(cx, cz, &world_gen);
-                            let chunk_min_y = chunk.bottom_y() as i32;
-                            let chunk_height = chunk.height() as i32;
-                            let surface_y = ground_y(block_pos.0.y, chunk_min_y, chunk_height);
-
-                            // Seed heightmaps and fill below-surface with stone so
-                            // pieces that carve through solid terrain have material
-                            let ground = surface_y as i16;
-                            chunk.flat_surface_height_map = [ground; 256];
-                            chunk.flat_ocean_floor_height_map = [ground; 256];
-                            chunk.flat_motion_blocking_height_map = [ground; 256];
-                            chunk.flat_motion_blocking_no_leaves_height_map = [ground; 256];
-
-                            for x in 0..CHUNK_DIM {
-                                for z in 0..CHUNK_DIM {
-                                    for y in chunk_min_y..surface_y {
-                                        chunk.set_block_state(x, y, z, Block::STONE.default_state);
-                                    }
-                                    chunk.set_block_state(
-                                        x,
-                                        surface_y,
-                                        z,
-                                        Block::GRASS_BLOCK.default_state,
-                                    );
-                                }
-                            }
-
-                            let chunk_box = BlockBox::new(
-                                cx << 4,
-                                chunk_min_y,
-                                cz << 4,
-                                (cx << 4) + CHUNK_DIM - 1,
-                                chunk_min_y + chunk_height - 1,
-                                (cz << 4) + CHUNK_DIM - 1,
-                            );
-
-                            let snapshot =
-                                snapshot_blocks(&chunk, cx, cz, chunk_min_y, chunk_height);
-
-                            let mut rng = RandomGenerator::Legacy(LegacyRand::from_seed(
-                                chunk_population_seed(cx, cz, seed),
-                            ));
-
-                            for piece in &mut collector.pieces {
-                                if piece.bounding_box().intersects(&chunk_box) {
-                                    piece.place(
-                                        &mut chunk,
-                                        &reg,
-                                        &mut rng,
-                                        seed as i64,
-                                        &chunk_box,
-                                    );
-                                }
-                            }
-
-                            apply_delta(
-                                &chunk,
-                                &snapshot,
-                                cx,
-                                cz,
-                                chunk_min_y,
-                                chunk_height,
-                                &mut placer,
-                            );
-
-                            for nbt in chunk.pending_block_entities.drain(..) {
-                                placer.block_entity_nbts.push(nbt);
-                            }
-                        }
+                    {
+                        let bb = piece.bounding_box();
+                        min_x = min_x.min(bb.min.x);
+                        min_z = min_z.min(bb.min.z);
+                        max_x = max_x.max(bb.max.x);
+                        max_z = max_z.max(bb.max.z);
                     }
                 }
 
-                (piece_count, placer)
+                let start_cx = min_x >> 4;
+                let end_cx = max_x >> 4;
+                let start_cz = min_z >> 4;
+                let end_cz = max_z >> 4;
+
+                for cx in start_cx..=end_cx {
+                    for cz in start_cz..=end_cz {
+                        let mut chunk = ProtoChunk::new(cx, cz, &world_gen);
+                        let chunk_min_y = chunk.bottom_y() as i32;
+                        let chunk_height = chunk.height() as i32;
+                        let surface_y = ground_y(block_pos.0.y, chunk_min_y, chunk_height);
+
+                        // Seed heightmaps and fill below-surface with stone so
+                        // pieces that carve through solid terrain have material
+                        let ground = surface_y as i16;
+                        chunk.flat_surface_height_map = [ground; 256];
+                        chunk.flat_ocean_floor_height_map = [ground; 256];
+                        chunk.flat_motion_blocking_height_map = [ground; 256];
+                        chunk.flat_motion_blocking_no_leaves_height_map = [ground; 256];
+
+                        for x in 0..CHUNK_DIM {
+                            for z in 0..CHUNK_DIM {
+                                for y in chunk_min_y..surface_y {
+                                    chunk.set_block_state(x, y, z, Block::STONE.default_state);
+                                }
+                                chunk.set_block_state(
+                                    x,
+                                    surface_y,
+                                    z,
+                                    Block::GRASS_BLOCK.default_state,
+                                );
+                            }
+                        }
+
+                        let chunk_box = BlockBox::new(
+                            cx << 4,
+                            chunk_min_y,
+                            cz << 4,
+                            (cx << 4) + CHUNK_DIM - 1,
+                            chunk_min_y + chunk_height - 1,
+                            (cz << 4) + CHUNK_DIM - 1,
+                        );
+
+                        let snapshot = snapshot_blocks(&chunk, cx, cz, chunk_min_y, chunk_height);
+
+                        let mut rng = RandomGenerator::Legacy(LegacyRand::from_seed(
+                            chunk_population_seed(cx, cz, seed),
+                        ));
+
+                        for piece in &mut collector.pieces {
+                            if piece.bounding_box().intersects(&chunk_box) {
+                                piece.place(&mut chunk, &reg, &mut rng, seed as i64, &chunk_box);
+                            }
+                        }
+
+                        apply_delta(
+                            &chunk,
+                            &snapshot,
+                            cx,
+                            cz,
+                            chunk_min_y,
+                            chunk_height,
+                            &mut placer,
+                        );
+
+                        for nbt in chunk.pending_block_entities.drain(..) {
+                            placer.block_entity_nbts.push(nbt);
+                        }
+                    }
+                }
             }
+
+            (piece_count, placer)
         };
 
         placer.finalize();
