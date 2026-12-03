@@ -59,16 +59,24 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-/// A removed inventory stack that vanilla will drop if no embedder claims the batch.
+/// A pending inventory stack that vanilla will drop if no embedder claims the batch.
 pub struct PlayerInventoryDrop {
     pub slot: u32,
     pub stack: ItemStack,
 }
 
+impl PlayerInventoryDrop {
+    /// Whether this stack belongs in the death drop batch.
+    pub fn would_drop(stack: &ItemStack) -> bool {
+        !stack.is_empty() && !super::living::prevents_equipment_drop(stack)
+    }
+}
+
 type PlayerDeathDropHook = fn(&Player, &World, Vector3<f64>, &[PlayerInventoryDrop]) -> bool;
 static DEATH_DROP_HOOK: OnceLock<PlayerDeathDropHook> = OnceLock::new();
 
-/// The hook sees the batch once, with inventory locks released. True suppresses its item entities.
+/// The hook sees the batch before removal, with inventory locks released.
+/// True means the embedder has retired the inventory itself and suppresses item entities.
 pub fn install_player_death_drop_hook(hook: PlayerDeathDropHook) -> bool {
     DEATH_DROP_HOOK.set(hook).is_ok()
 }
@@ -6304,11 +6312,11 @@ impl Player {
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
     }
 
-    fn drop_inventory_on_death(&self, world: &Arc<World>, position: Vector3<f64>) {
+    fn death_inventory_drops(&self, remove: bool) -> Vec<PlayerInventoryDrop> {
         let inventory = self.inventory();
         let mut drops = Vec::new();
         let mut collect = |slot: usize, stack: ItemStack| {
-            if !stack.is_empty() && !super::living::prevents_equipment_drop(&stack) {
+            if PlayerInventoryDrop::would_drop(&stack) {
                 drops.push(PlayerInventoryDrop {
                     // All callers enumerate the fixed player inventory slots.
                     slot: slot as u32,
@@ -6323,7 +6331,12 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (slot, stack) in main.iter_mut().enumerate() {
                 if !stack.is_empty() {
-                    collect(slot, std::mem::replace(stack, ItemStack::EMPTY.clone()));
+                    let stack = if remove {
+                        std::mem::replace(stack, ItemStack::EMPTY.clone())
+                    } else {
+                        stack.clone()
+                    };
+                    collect(slot, stack);
                 }
             }
         }
@@ -6334,17 +6347,35 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for slot in PlayerInventory::MAIN_SIZE..=PlayerInventory::OFF_HAND_SLOT {
                 if let Some(equipment_slot) = inventory.equipment_slots.get(&slot)
-                    && let Some(stack) = equipment.equipment.remove(equipment_slot)
                 {
-                    collect(slot, stack);
+                    let stack = if remove {
+                        equipment.equipment.remove(equipment_slot)
+                    } else {
+                        equipment.equipment.get(equipment_slot).cloned()
+                    };
+                    if let Some(stack) = stack {
+                        collect(slot, stack);
+                    }
                 }
             }
         }
 
-        let claimed = !drops.is_empty()
-            && DEATH_DROP_HOOK
-                .get()
-                .is_some_and(|claim| claim(self, world, position, &drops));
+        drops
+    }
+
+    fn drop_inventory_on_death(&self, world: &Arc<World>, position: Vector3<f64>) {
+        // Do not remove the inventory before the embedder can persist its
+        // preimage and commit the transfer. A rejected claim takes the
+        // ordinary vanilla path, using the current inventory.
+        let pending = DEATH_DROP_HOOK.get().map(|claim| {
+            let drops = self.death_inventory_drops(false);
+            let claimed = !drops.is_empty() && claim(self, world, position, &drops);
+            (claimed, drops)
+        });
+        let (claimed, drops) = match pending {
+            Some((true, drops)) => (true, drops),
+            _ => (false, self.death_inventory_drops(true)),
+        };
         let pos = BlockPos::floored_v(position);
         for PlayerInventoryDrop { stack, .. } in drops {
             self.increment_stat(
