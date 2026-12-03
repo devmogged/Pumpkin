@@ -2264,7 +2264,8 @@ mod tests {
             price_multiplier: 0.05,
         };
         register_villager_trades(vec![trade(), trade()]);
-        let mut pool = DynamicVillagerTradeSet::from(VillagerProfession::Mason.trade_set(3).unwrap());
+        let mut pool =
+            DynamicVillagerTradeSet::from(VillagerProfession::Mason.trade_set(3).unwrap());
         let native_count = pool.trades.len();
         let amount = pool.amount;
         append_registered_trades(&mut pool, VillagerProfession::Mason, 3);
@@ -2295,11 +2296,16 @@ mod tests {
             ));
             villager.generate_trades(VillagerProfession::Mason, 2);
             let before = villager.offers.lock().unwrap().len();
-            villager.xp.store(get_max_xp_per_level(2), Ordering::Relaxed);
+            villager
+                .xp
+                .store(get_max_xp_per_level(2), Ordering::Relaxed);
             assert!(villager.advance_merchant_career_if_eligible());
             let offers = villager.offers.lock().unwrap();
             assert_eq!(offers.len(), before + amount as usize);
-            let count = offers.iter().filter(|offer| offer.output.0.item == &Item::PAPER).count();
+            let count = offers
+                .iter()
+                .filter(|offer| offer.output.0.item == &Item::PAPER)
+                .count();
             assert!(count <= 1);
             if count == 1 {
                 drop(offers);
@@ -2315,7 +2321,9 @@ mod tests {
         assert!(!restored.advance_merchant_career_if_eligible());
         let offers = restored.offers.lock().unwrap();
         assert_eq!(offers.len(), villager.offers.lock().unwrap().len());
-        let mut custom = offers.iter().filter(|offer| offer.output.0.item == &Item::PAPER);
+        let mut custom = offers
+            .iter()
+            .filter(|offer| offer.output.0.item == &Item::PAPER);
         let offer = custom.next().expect("saved registered offer");
         assert!(custom.next().is_none());
         assert_eq!(offer.base_cost_a.0.item_count, 3);
