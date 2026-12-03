@@ -703,6 +703,8 @@ pub struct Player {
     /// Start tick of the delayed destroy.
     pub delayed_tick_start: AtomicI32,
     pub last_input: AtomicI8,
+    /// Most recent charged mount jump command (vehicle id, player tick, charge).
+    pub pending_riding_jump: AtomicCell<Option<(i32, i32, i32)>>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
     /// The pending teleport information, including the teleport ID and target location.
@@ -1032,6 +1034,7 @@ impl Player {
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
+            pending_riding_jump: AtomicCell::new(None),
             carried_item: Mutex::new(None),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
@@ -7702,6 +7705,25 @@ impl Player {
         let Some(vehicle) = self.get_entity().get_vehicle() else {
             return;
         };
+        // Logical mounts use server-controlled movement even when their vanilla carrier
+        // cannot implement PlayerRideableJumping.
+        let passengers = vehicle
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if (0..=100).contains(&jump_scale)
+            && passengers
+                .first()
+                .is_some_and(|rider| rider.get_entity().entity_id == self.entity_id())
+        {
+            self.pending_riding_jump.store(Some((
+                vehicle.get_entity().entity_id,
+                self.tick_counter.load(Ordering::Relaxed),
+                jump_scale,
+            )));
+        }
+        drop(passengers);
         if vehicle
             .get_controlling_passenger()
             .is_none_or(|rider| rider.get_entity().entity_id != self.entity_id())

@@ -6410,6 +6410,7 @@ impl Entity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
 
         if let Some(player) = passenger.get_player() {
+            player.pending_riding_jump.store(None);
             let other_passenger_type = passengers
                 .first()
                 .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
@@ -6673,6 +6674,9 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
+                    if let Some(player) = passenger.get_player() {
+                        player.pending_riding_jump.store(None);
+                    }
                     seat_dismount = self.release_passenger_seat(passenger_id);
                     let vehicle = passenger
                         .get_entity()
