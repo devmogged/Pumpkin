@@ -37,8 +37,27 @@ pub(crate) fn advancement_item_tag_contains(name: &str, id: u16) -> bool {
 pub struct DynamicTagEntry {
     pub id: String,
     pub values: Vec<String>,
+    /// Removal entries at their position in the merged additions.
+    pub removals: Vec<(usize, String)>,
     /// A pack set `replace`, so lower packs and the generated vanilla entries don't count.
     pub replace: bool,
+}
+
+impl DynamicTagEntry {
+    /// Packs contribute additions followed by removals, in pack priority order.
+    pub fn operations(&self) -> impl Iterator<Item = (&str, bool)> {
+        let mut values = self.values.iter().enumerate().peekable();
+        let mut removals = self.removals.iter().peekable();
+        std::iter::from_fn(move || {
+            if removals.peek().is_some_and(|(position, _)| {
+                values.peek().is_none_or(|(index, _)| position <= index)
+            }) {
+                removals.next().map(|(_, value)| (value.as_str(), true))
+            } else {
+                values.next().map(|(_, value)| (value.as_str(), false))
+            }
+        })
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -47,6 +66,8 @@ struct RawTagFile {
     replace: bool,
     #[serde(default)]
     values: Vec<RawTagValue>,
+    #[serde(default)]
+    remove: Vec<RawTagValue>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -124,6 +145,7 @@ pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::Buil
         }),
     ];
     let mut memberships: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();
+    let mut removed: HashMap<(RegistryKey, u16), Vec<String>> = HashMap::new();
     let mut item_tags = None;
     let mut block_tags = HashMap::new();
     let empty = HashMap::with_hasher(S1::default());
@@ -151,6 +173,11 @@ pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::Buil
                 block_tags.insert(name.to_owned(), ids.clone());
             }
             let generated = get_tag_ids(key, name).unwrap_or_default();
+            for &id in generated {
+                if !ids.contains(&id) {
+                    removed.entry((key, id)).or_default().push(name.to_owned());
+                }
+            }
             for id in ids {
                 if generated.contains(&id) {
                     continue;
@@ -162,7 +189,7 @@ pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::Buil
             }
         }
     }
-    pumpkin_data::tag_overlay::set(memberships, block_tags);
+    pumpkin_data::tag_overlay::set_with_removals(memberships, block_tags, removed);
     *ADVANCEMENT_ITEM_TAGS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = item_tags;
@@ -199,6 +226,7 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
         return;
     }
     let entry = tags.get(name);
+    let start = out.len();
     if key == RegistryKey::Block && is_mining_tag(name) {
         resolve_mining_tag(
             tags,
@@ -217,9 +245,7 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
             }
         }
         if let Some(entry) = entry {
-            for value in &entry.values {
-                resolve_item_tag_value(tags, lookup, value, depth, out);
-            }
+            apply_operations(entry, tags, key, lookup, depth, start, out);
         }
         return;
     }
@@ -236,11 +262,44 @@ pub(super) fn resolve_tag<S: std::hash::BuildHasher>(
     let Some(entry) = entry else {
         return;
     };
-    for value in &entry.values {
+    apply_operations(entry, tags, key, lookup, depth, start, out);
+}
+
+fn apply_operations<S: std::hash::BuildHasher>(
+    entry: &DynamicTagEntry,
+    tags: &HashMap<String, DynamicTagEntry, S>,
+    key: RegistryKey,
+    lookup: impl Fn(&str) -> Option<u16> + Copy,
+    depth: u8,
+    start: usize,
+    out: &mut Vec<u16>,
+) {
+    let resolve = |value: &str, members: &mut Vec<u16>| {
         if let Some(nested) = value.strip_prefix('#') {
-            resolve_tag(tags, key, lookup, nested, depth + 1, out);
+            let full;
+            let nested = if nested.contains(':') {
+                nested
+            } else {
+                full = format!("minecraft:{nested}");
+                &full
+            };
+            resolve_tag(tags, key, lookup, nested, depth + 1, members);
         } else if let Some(id) = lookup(value) {
-            out.push(id);
+            members.push(id);
+        }
+    };
+    for (value, remove) in entry.operations() {
+        if remove {
+            let mut removed = Vec::new();
+            resolve(value, &mut removed);
+            let mut index = 0;
+            out.retain(|id| {
+                let keep = index < start || !removed.contains(id);
+                index += 1;
+                keep
+            });
+        } else {
+            resolve(value, out);
         }
     }
 }
@@ -266,6 +325,7 @@ fn resolve_mining_tag<S: std::hash::BuildHasher>(
     materials: impl Iterator<Item = (u16, u16)>,
 ) {
     let entry = tags.get(name);
+    let start = out.len();
     if !entry.is_some_and(|entry| entry.replace) {
         let mut inherited = get_tag_ids(RegistryKey::Block, name)
             .unwrap_or_default()
@@ -293,13 +353,7 @@ fn resolve_mining_tag<S: std::hash::BuildHasher>(
     }
     // A pack that explicitly extends a mining tag may opt native blocks into it.
     if let Some(entry) = entry {
-        for value in &entry.values {
-            if let Some(nested) = value.strip_prefix('#') {
-                resolve_tag(tags, RegistryKey::Block, lookup, nested, depth + 1, out);
-            } else if let Some(id) = lookup(value) {
-                out.push(id);
-            }
-        }
+        apply_operations(entry, tags, RegistryKey::Block, lookup, depth, start, out);
     }
 }
 
@@ -357,37 +411,26 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
             if let Ok(content) = super::read_json_file(&path)
                 && let Ok(raw) = serde_json::from_str::<RawTagFile>(&content)
             {
-                let mut string_values = Vec::with_capacity(raw.values.len());
-                for val in raw.values {
-                    match val {
-                        RawTagValue::String(s) => string_values.push(s),
-                        RawTagValue::Object { id } => string_values.push(id),
+                let entry = category_map
+                    .entry(tag_id.clone())
+                    .or_insert_with(|| DynamicTagEntry {
+                        id: tag_id,
+                        ..DynamicTagEntry::default()
+                    });
+                if raw.replace {
+                    entry.values.clear();
+                    entry.removals.clear();
+                    entry.replace = true;
+                }
+                for value in raw.values {
+                    let (RawTagValue::String(value) | RawTagValue::Object { id: value }) = value;
+                    if !entry.removals.is_empty() || !entry.values.contains(&value) {
+                        entry.values.push(value);
                     }
                 }
-
-                if raw.replace {
-                    category_map.insert(
-                        tag_id.clone(),
-                        DynamicTagEntry {
-                            id: tag_id,
-                            values: string_values,
-                            replace: true,
-                        },
-                    );
-                } else {
-                    let entry =
-                        category_map
-                            .entry(tag_id.clone())
-                            .or_insert_with(|| DynamicTagEntry {
-                                id: tag_id,
-                                values: Vec::new(),
-                                replace: false,
-                            });
-                    for val in string_values {
-                        if !entry.values.contains(&val) {
-                            entry.values.push(val);
-                        }
-                    }
+                for value in raw.remove {
+                    let (RawTagValue::String(value) | RawTagValue::Object { id: value }) = value;
+                    entry.removals.push((entry.values.len(), value));
                 }
             }
         }
@@ -492,6 +535,7 @@ mod tests {
                     id: "minecraft:oak_logs".to_owned(),
                     values: vec!["minecraft:diamond".to_owned()],
                     replace: true,
+                    ..DynamicTagEntry::default()
                 },
             ),
             (
@@ -500,6 +544,7 @@ mod tests {
                     id: "custom:acquisition".to_owned(),
                     values: vec!["#logs".to_owned()],
                     replace: false,
+                    ..DynamicTagEntry::default()
                 },
             ),
         ]);
@@ -550,6 +595,40 @@ mod tests {
         let block_map = map.get("block").expect("block tags");
         let entry = block_map.get("custom:custom_tag").expect("custom_tag");
         assert_eq!(entry.values, ["minecraft:stone", "minecraft:dirt"]);
+    }
+
+    #[test]
+    fn neoforge_tag_removals_follow_pack_order_and_nested_membership() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut tags: HashMap<String, HashMap<String, DynamicTagEntry>> = HashMap::new();
+        for (pack, file) in [
+            (
+                "low",
+                r##"{"values":["minecraft:diamond","#minecraft:birch_logs"],"remove":["#minecraft:oak_logs",{"id":"minecraft:diamond","required":false}]}"##,
+            ),
+            (
+                "high",
+                r##"{"values":["minecraft:diamond"],"remove":["minecraft:birch_log"]}"##,
+            ),
+        ] {
+            let dir = temp.path().join(pack);
+            fs::create_dir_all(dir.join("item")).unwrap();
+            fs::write(dir.join("item/logs.json"), file).unwrap();
+            load_tags_from_dir("minecraft", &dir, &mut tags);
+        }
+        let mut ids = Vec::new();
+        resolve_tag(
+            &tags["item"],
+            RegistryKey::Item,
+            |name| Item::from_registry_key(name).map(|item| item.id),
+            "minecraft:logs",
+            0,
+            &mut ids,
+        );
+        assert!(ids.contains(&Item::DIAMOND.id));
+        assert!(ids.contains(&Item::SPRUCE_LOG.id));
+        assert!(!ids.contains(&Item::OAK_LOG.id));
+        assert!(!ids.contains(&Item::BIRCH_LOG.id));
     }
 
     #[test]

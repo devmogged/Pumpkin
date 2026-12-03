@@ -3901,6 +3901,7 @@ mod tests {
                         id: name.to_owned(),
                         values: vec![value.to_owned()],
                         replace: false,
+                        ..DynamicTagEntry::default()
                     },
                 );
             }
