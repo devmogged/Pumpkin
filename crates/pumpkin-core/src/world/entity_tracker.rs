@@ -21,12 +21,13 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack, CRemoveEntities,
-    CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateEntityPos, CUpdateEntityPosRot,
-    CUpdateEntityRot, Metadata, MinecartStep,
+    CCustomPayload, CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack,
+    CRemoveEntities, CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateEntityPos,
+    CUpdateEntityPosRot, CUpdateEntityRot, Metadata, MinecartStep,
 };
 use pumpkin_protocol::{BClientPacket, ClientPacket};
 use pumpkin_util::GameMode;
+use pumpkin_util::math::boundingbox::EntityDimensions;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{pack_degrees, position::chunk_section_from_pos};
@@ -41,6 +42,20 @@ use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
+
+const ENTITY_DIMENSIONS_CHANNEL: &str = "moddedmc:entity_dimensions";
+
+fn encode_entity_dimensions(id: i32, uuid: Uuid, size: EntityDimensions) -> [u8; 33] {
+    let mut body = [0; 33];
+    let mut writer = body.as_mut_slice();
+    writer.put_u8(1); // Version
+    writer.put_i32(id);
+    writer.put_slice(uuid.as_bytes());
+    writer.put_f32(size.width);
+    writer.put_f32(size.height);
+    writer.put_f32(size.eye_height);
+    body
+}
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -178,6 +193,15 @@ impl TrackedEntity {
     /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
+        if entity.native_dimensions_dirty.load(Ordering::Acquire)
+            && entity.native_dimensions_dirty.swap(false, Ordering::AcqRel)
+        {
+            let body = self.entity_dimensions_payload();
+            self.send_to_tracking_players(
+                &CCustomPayload::new(ENTITY_DIMENSIONS_CHANNEL, &body),
+                world,
+            );
+        }
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
@@ -240,6 +264,15 @@ impl TrackedEntity {
             self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
             entity.last_sent_head_yaw.store(head_yaw, Relaxed);
         }
+    }
+
+    fn entity_dimensions_payload(&self) -> [u8; 33] {
+        let entity = self.entity.get_entity();
+        encode_entity_dimensions(
+            self.entity_id,
+            entity.entity_uuid,
+            entity.entity_dimension.load(),
+        )
     }
 
     fn pick_move(
@@ -740,6 +773,14 @@ impl TrackedEntity {
                 if let Ok(packet_data) = JavaClient::serialize_packet_for_version(&packet, version)
                 {
                     client.try_enqueue_packet(packet_data);
+                }
+            }
+            if self.entity.get_entity().native_dimensions.load().is_some() {
+                let body = self.entity_dimensions_payload();
+                if let Ok(packet) =
+                    client.serialize_packet(&CCustomPayload::new(ENTITY_DIMENSIONS_CHANNEL, &body))
+                {
+                    client.try_enqueue_packet(packet);
                 }
             }
         }
