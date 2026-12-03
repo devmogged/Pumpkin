@@ -380,17 +380,19 @@ impl WorldAquiferSampler {
 
         let p = &self.packed_positions;
 
+        // Java visits x, then y, then z, preferring the last candidate on ties.
+        // Reverse that traversal for the strict comparisons in the insertion loop.
         Some([
             p[i11 + 2],
             p[i10 + 2],
-            p[i01 + 2],
-            p[i00 + 2],
             p[i11 + 1],
             p[i10 + 1],
-            p[i01 + 1],
-            p[i00 + 1],
             p[i11],
             p[i10],
+            p[i01 + 2],
+            p[i00 + 2],
+            p[i01 + 1],
+            p[i00 + 1],
             p[i01],
             p[i00],
         ])
@@ -699,7 +701,7 @@ impl WorldAquiferSampler {
             }};
         }
 
-        // Same insertion order as the original array literal; sort behaviour is preserved.
+        // Reverse Java traversal plus strict comparisons preserves its tie ordering.
         for packed in random_positions {
             process!(packed);
         }
@@ -986,6 +988,64 @@ mod random_positions_and_hypot {
         let mut second = create_carver_aquifer();
 
         assert_eq!(first.compute(&pos, -1.0), second.compute(&pos, -1.0));
+    }
+
+    #[test]
+    fn leaf_litter_support_terrain_matches_java() {
+        let random = GlobalRandomConfig::new(20261120, false);
+        let base = ProtoNoiseRouters::generate(&OVERWORLD_BASE_NOISE_ROUTER, &random);
+        let settings = NoiseSettings::from_dimension(&Dimension::OVERWORLD);
+        let shape = &settings.shape;
+        let volume = DensityVolume::with_block_step(16, shape.height as usize, 16, 992, -64, 1056);
+        let mut noise = ChunkNoiseGenerator::new(
+            &base.noise,
+            &random,
+            volume,
+            shape,
+            StandardChunkFluidLevelSampler::new(
+                FluidLevel::new(63, &WATER_BLOCK),
+                FluidLevel::new(-54, &LAVA_BLOCK),
+            ),
+            true,
+            false,
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        let options = SurfaceHeightSamplerBuilderOptions::new(
+            i32::from(shape.min_y),
+            i32::from(shape.max_y()),
+            shape.vertical_cell_block_count() as usize,
+        );
+        let mut estimator =
+            SurfaceHeightEstimateSampler::generate(&base.surface_estimator, &options);
+        let densities = noise.sample_density();
+        // Java 26.3 NoiseChunk with empty beardifier/blender: these negative-density
+        // blocks are retained as stone by aquifer pressure, providing litter support.
+        let mut mismatches = Vec::new();
+        for (y, z, solid) in [
+            (56, 1059, false),
+            (57, 1059, true),
+            (58, 1059, true),
+            (59, 1059, false),
+            (56, 1060, false),
+            (57, 1060, true),
+            (58, 1060, false),
+        ] {
+            let density = densities.density
+                [volume.index_unchecked(10, (y + 64) as usize, (z - 1056) as usize)];
+            let (state, _) = noise.sample_block_state(
+                &random.ore_random_deriver,
+                &Vector3::new(1002, y, z),
+                density,
+                None,
+                &mut estimator,
+            );
+            if state.is_none() != solid {
+                mismatches.push((y, z, density, state.map(|state| state.id), solid));
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 
     #[test]
