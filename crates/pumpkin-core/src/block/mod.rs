@@ -91,6 +91,14 @@ pub struct ItemOutputArgs<'a> {
     pub expected: Option<&'a ItemStack>,
 }
 
+/// A hopper enumerating occupied slots on a content block before peeking at them.
+pub struct ItemOutputCandidatesArgs<'a> {
+    pub world: &'a World,
+    pub position: BlockPos,
+    pub state: BlockStateId,
+    pub face: BlockDirection,
+}
+
 pub trait BlockBehaviour: Send + Sync {
     fn has_item_input(&self, _block: &Block) -> bool {
         false
@@ -103,6 +111,11 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn item_output_slots(&self, _block: &Block) -> u32 {
         0
+    }
+
+    /// Returns occupied slot IDs, or uses the fixed slot count when absent.
+    fn item_output_candidates(&self, _args: ItemOutputCandidatesArgs<'_>) -> Option<Vec<u32>> {
+        None
     }
 
     /// An empty expected stack is a read-only peek; otherwise take that exact item.
