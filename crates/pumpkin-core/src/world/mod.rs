@@ -6704,7 +6704,7 @@ impl World {
     }
 
     /// Returns whether this call claimed the entity's removal.
-    fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
+    pub fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
         self.discard_entity_with(entity, || {})
     }
 
