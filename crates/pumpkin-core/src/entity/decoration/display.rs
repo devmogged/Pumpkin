@@ -950,12 +950,22 @@ pub struct TextDisplayEntity {
     pub background: AtomicI32,
     pub text_opacity: AtomicI8,
     pub flags: AtomicU8,
+    transient: bool,
 }
 
 impl TextDisplayEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
+        Self::with_transience(entity, false)
+    }
+
+    pub fn transient(entity: Entity) -> Arc<Self> {
+        Self::with_transience(entity, true)
+    }
+
+    fn with_transience(entity: Entity, transient: bool) -> Arc<Self> {
         Arc::new(Self {
             display: DisplayEntity::new(entity),
+            transient,
             text: Mutex::new(TextComponent::text("")),
             line_width: AtomicI32::new(200),
             background: AtomicI32::new(1_073_741_824),
@@ -1098,6 +1108,10 @@ impl TextDisplayEntity {
 }
 
 impl EntityBase for TextDisplayEntity {
+    fn saves_with_chunk(&self) -> bool {
+        !self.transient
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
         let text_json_res = pumpkin_util::serde_json::to_string(
