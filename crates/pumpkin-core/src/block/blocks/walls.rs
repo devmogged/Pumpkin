@@ -193,11 +193,16 @@ fn wall_properties(block: &Block, state: BlockStateId) -> Option<WallProperties>
 }
 
 fn connects_to(direction: HorizontalFacing, block: &Block, state: &BlockState) -> bool {
+    let face = BlockDirection::from_cardinal_direction(direction.opposite());
+    if !state.id.is_vanilla()
+        && let Some(connected) = pumpkin_data::content::state(state.id.as_u32())
+            .and_then(|entry| entry.connections)
+            .and_then(|connections| connections.wall(face))
+    {
+        return connected;
+    }
     block.has_tag(&tag::Block::MINECRAFT_WALLS)
-        || !is_exception_for_connection(block)
-            && state.is_side_solid(BlockDirection::from_cardinal_direction(
-                direction.opposite(),
-            ))
+        || !is_exception_for_connection(block) && state.is_side_solid(face)
         || block.has_tag(&tag::Block::MINECRAFT_BARS)
         || block.has_tag(&tag::Block::C_GLASS_PANES)
         || FenceGateProperties::handles_block_id(block.id) && {

@@ -67,6 +67,7 @@ pub struct StateDefinition {
     pub luminance: Option<u8>,
     /// Optional exact native face/center support flags; independent of template geometry.
     pub face_support: Option<u8>,
+    pub connections: Option<ConnectionOverrides>,
     pub predicates: StatePredicates,
     /// Optional policy for water insertion into this exact dry state.
     pub water_fill: Option<bool>,
@@ -74,6 +75,63 @@ pub struct StateDefinition {
     pub carrier: BlockStateId,
     pub carrier_replacement: Option<BlockStateId>,
     pub shape: Vec<BoundingBox>,
+}
+
+/// Horizontal connection decisions, with separate select/value masks for panes and walls.
+#[derive(Clone, Copy, Debug)]
+pub struct ConnectionOverrides {
+    pane_mask: u8,
+    pane_values: u8,
+    wall_mask: u8,
+    wall_values: u8,
+}
+
+impl ConnectionOverrides {
+    #[must_use]
+    pub const fn new(
+        pane_mask: u8,
+        pane_values: u8,
+        wall_mask: u8,
+        wall_values: u8,
+    ) -> Option<Self> {
+        if (pane_mask | wall_mask) & !15 != 0
+            || pane_values & !pane_mask != 0
+            || wall_values & !wall_mask != 0
+        {
+            return None;
+        }
+        Some(Self {
+            pane_mask,
+            pane_values,
+            wall_mask,
+            wall_values,
+        })
+    }
+
+    #[must_use]
+    pub const fn pane(self, face: crate::BlockDirection) -> Option<bool> {
+        Self::decision(self.pane_mask, self.pane_values, face)
+    }
+
+    #[must_use]
+    pub const fn wall(self, face: crate::BlockDirection) -> Option<bool> {
+        Self::decision(self.wall_mask, self.wall_values, face)
+    }
+
+    const fn decision(mask: u8, values: u8, face: crate::BlockDirection) -> Option<bool> {
+        let bit = match face {
+            crate::BlockDirection::North => 1,
+            crate::BlockDirection::South => 2,
+            crate::BlockDirection::West => 4,
+            crate::BlockDirection::East => 8,
+            _ => return None,
+        };
+        if mask & bit == 0 {
+            None
+        } else {
+            Some(values & bit != 0)
+        }
+    }
 }
 
 /// Independent overrides of the native template's state predicates.
@@ -155,6 +213,7 @@ pub struct StateEntry {
     pub state: &'static BlockState,
     pub comparator_output: Option<u8>,
     pub water_fill: Option<bool>,
+    pub connections: Option<ConnectionOverrides>,
     pub block: &'static Block,
     pub carrier: BlockStateId,
     pub block_display_carrier: Option<BlockStateId>,
@@ -473,6 +532,7 @@ impl Registry {
                         state,
                         comparator_output,
                         water_fill: definition.water_fill,
+                        connections: definition.connections,
                         block,
                         carrier: definition.carrier,
                         block_display_carrier: None,
