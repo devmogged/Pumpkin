@@ -10493,6 +10493,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaf_distance_propagates_each_game_tick() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use pumpkin_data::block_properties::OakLeavesLikeProperties;
+        use pumpkin_world::world::BlockFlags;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        force_test_chunk(&world);
+
+        let mut props = OakLeavesLikeProperties::from_state_id(Block::OAK_LEAVES.default_state.id);
+        props.distance = 7;
+        props.persistent = true;
+        let leaf_state = props.to_state_id(&Block::OAK_LEAVES);
+        let leaves = [5, 6, 7, 8].map(|x| BlockPos::new(x, 80, 8));
+        for pos in &leaves {
+            world.set_block_state(pos, leaf_state, BlockFlags::UPDATE_KNOWN_SHAPE);
+        }
+        world.set_block_state(
+            &BlockPos::new(4, 80, 8),
+            Block::OAK_LOG.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+
+        let distances = || {
+            leaves.map(|pos| {
+                OakLeavesLikeProperties::from_state_id(world.get_block_state_id(&pos)).distance
+            })
+        };
+        assert_eq!(distances(), [7, 7, 7, 7]);
+        for expected in [[1, 7, 7, 7], [1, 2, 7, 7], [1, 2, 3, 7], [1, 2, 3, 4]] {
+            let _ = world.tick_chunks();
+            assert_eq!(distances(), expected);
+        }
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn mounted_wither_ticks_in_peaceful_only_if_its_vehicle_goes_first()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{
