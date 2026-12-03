@@ -4393,6 +4393,25 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        if caller
+            .get_player()
+            .is_some_and(|player| super::player::player_damage_vetoed(player, &damage_type))
+        {
+            return false;
+        }
+        self.damage_after_player_veto(caller, amount, damage_type, position, source, cause)
+    }
+
+    // Player::damage_with_context already checked its veto before player-specific processing.
+    pub(super) fn damage_after_player_veto(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
         let _mutation = self.entity.checkpoint_mutation();
         let accepted =
             self.apply_damage_with_context(caller, amount, damage_type, position, source, cause);
