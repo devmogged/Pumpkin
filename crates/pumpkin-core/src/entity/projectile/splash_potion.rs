@@ -106,7 +106,7 @@ pub(crate) fn rehydrate_axolotls_around(
     }
 }
 
-/// Extinguishes fire (including soul fire) at the hit position and its four horizontal neighbors.
+/// Extinguishes fire and candles at the hit position and its four horizontal neighbors.
 fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
     let air_state_id = Block::AIR.default_state.id;
 
@@ -128,6 +128,8 @@ fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
         let raw_block_id = state_id.to_block_id();
         if raw_block_id == BlockId::FIRE || raw_block_id == BlockId::SOUL_FIRE {
             world.set_block_state(&pos, air_state_id, BlockFlags::NOTIFY_ALL);
+        } else {
+            crate::block::blocks::candles::CandleBlock::extinguish(world, &pos);
         }
     }
 }
