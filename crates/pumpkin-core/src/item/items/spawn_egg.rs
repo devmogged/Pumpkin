@@ -315,6 +315,93 @@ pub(crate) fn prepare_egg_mob(
     apply_entity_variant(item, mob.as_ref(), user);
 }
 
+/// Resolve an actual egg, without treating arbitrary items carrying entity_data as eggs.
+fn runtime_egg_type(stack: &ItemStack) -> Option<&'static EntityType> {
+    if stack.is_empty()
+        || stack.item_count > stack.get_max_stack_size()
+        || (custom_egg_target(stack.item).is_none() && entity_from_egg(stack.item.id).is_none())
+    {
+        return None;
+    }
+    let ty = entity_type_from_spawn_egg_stack(stack)?;
+    if !ty.summonable
+        || (only_op_can_set_nbt(ty)
+            && stack
+                .get_data_component::<EntityDataImpl>()
+                .is_some_and(|data| data.nbt.is_some()))
+    {
+        return None;
+    }
+    Some(ty)
+}
+
+/// Spawn one creature from a borrowed egg at the given block, without an actor or item debit.
+pub fn spawn_egg_at(stack: &ItemStack, world: &Arc<World>, block: BlockPos) -> bool {
+    let Some(ty) = runtime_egg_type(stack) else {
+        return false;
+    };
+    if !world.is_in_build_limit(block)
+        || !world.is_loaded(&block)
+        || is_disallowed_in_peaceful(ty, world)
+    {
+        return false;
+    }
+    let pos = Vector3::new(
+        f64::from(block.0.x) + 0.5,
+        f64::from(block.0.y),
+        f64::from(block.0.z) + 0.5,
+    );
+    let Some(mob) = create_spawn_target(ty, egg_kind(stack), world, pos) else {
+        return false;
+    };
+    mob.get_entity()
+        .set_rotation(wrap_degrees(rand::random::<f32>() * 360.0) % 360.0, 0.0);
+    prepare_egg_mob(
+        stack,
+        &mob,
+        world,
+        crate::entity::mob::spawn::EntitySpawnReason::SpawnItemUse,
+        None,
+    );
+    if !world.spawn_creature(mob, CreatureSpawnReason::SpawnerEgg, None) {
+        return false;
+    }
+    world.emit_game_event(GameEvent::EntityPlace.name(), block.to_f64());
+    true
+}
+
+#[cfg(test)]
+mod runtime_egg_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_egg_resolution_requires_an_egg_and_preserves_its_override() {
+        let mut egg = ItemStack::new(2, &Item::PIG_SPAWN_EGG);
+        assert_eq!(
+            runtime_egg_type(&egg).map(|ty| ty.id),
+            Some(EntityType::PIG.id)
+        );
+        let data = EntityDataImpl {
+            entity_type: Some(&EntityType::COW),
+            nbt: None,
+        };
+        egg.set_data_component(data.clone());
+        assert_eq!(
+            runtime_egg_type(&egg).map(|ty| ty.id),
+            Some(EntityType::COW.id)
+        );
+        let mut stone = ItemStack::new(1, &Item::STONE);
+        stone.set_data_component(data);
+        assert!(runtime_egg_type(&stone).is_none());
+        egg.set_data_component(EntityDataImpl {
+            entity_type: Some(&EntityType::COMMAND_BLOCK_MINECART),
+            nbt: Some(NbtCompound::new()),
+        });
+        assert!(runtime_egg_type(&egg).is_none());
+        assert_eq!(egg.item_count, 2);
+    }
+}
+
 impl ItemBehaviour for SpawnEggItem {
     fn normal_use(&self, item: &Item, player: &Player) {
         let (yaw, pitch) = player.rotation();
