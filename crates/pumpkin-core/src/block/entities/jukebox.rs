@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::jukebox_song::JukeboxSong;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_nbt::{
     Nbt,
@@ -282,9 +281,8 @@ impl JukeboxBlockEntity {
     /// The client plays records through the synced song registry, keyed by jukebox position.
     pub fn song_event_id(world: &World, playable: &JukeboxPlayableImpl) -> Option<i32> {
         let id = match playable {
-            JukeboxPlayableImpl::Named(key) => {
-                let name = key.strip_prefix("minecraft:").unwrap_or(key);
-                JukeboxSong::from_name(name)?.get_id()
+            JukeboxPlayableImpl::Named(_) | JukeboxPlayableImpl::DynamicNamed(_) => {
+                playable.registry_id()?
             }
             JukeboxPlayableImpl::Inline { .. } => {
                 const REGISTRY: &str = "minecraft:jukebox_song";

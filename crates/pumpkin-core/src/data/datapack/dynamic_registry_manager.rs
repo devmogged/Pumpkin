@@ -4,8 +4,14 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::registry::{Registry, RegistryEntryData};
+use pumpkin_nbt::{
+    Nbt,
+    deserializer::{NbtReadHelperJava, NbtStreamReader},
+    tag::NbtTag,
+};
 use pumpkin_util::version::JavaMinecraftVersion;
 
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
@@ -214,6 +220,32 @@ impl DynamicRegistryManager {
                 }
             }
         }
+        Self::publish_jukebox_songs(&reg_guard);
+    }
+
+    fn publish_jukebox_songs(registries: &HashMap<String, DynamicRegistry>) {
+        let songs = registries
+            .get("minecraft:jukebox_song")
+            .into_iter()
+            .flat_map(|registry| registry.entries.iter().enumerate())
+            .filter_map(|(id, entry)| {
+                let id = u32::try_from(id).ok()?;
+                let key = if entry.entry_id.contains(':') {
+                    entry.entry_id.clone()
+                } else {
+                    format!("minecraft:{}", entry.entry_id)
+                };
+                let song = entry.data.as_deref().and_then(|data| {
+                    let nbt = Nbt::read_unnamed(&mut NbtReadHelperJava::new(NbtStreamReader(
+                        &mut std::io::Cursor::new(data),
+                    )))
+                    .ok()?;
+                    JukeboxPlayableImpl::read_data(&NbtTag::Compound(nbt.root_tag))
+                });
+                Some((id, key, song))
+            })
+            .collect();
+        JukeboxPlayableImpl::replace_song_registry(songs);
     }
 
     fn find_registry<'a>(
