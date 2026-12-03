@@ -6653,6 +6653,16 @@ impl World {
 
     /// Returns whether this call claimed the entity's removal.
     fn discard_entity(&self, entity: &dyn EntityBase) -> bool {
+        self.discard_entity_with(entity, || {})
+    }
+
+    /// Run the pickup notification only for the collector that claimed removal,
+    /// before the entity tracker sends the removal packet.
+    pub(crate) fn discard_entity_with(
+        &self,
+        entity: &dyn EntityBase,
+        on_claim: impl FnOnce(),
+    ) -> bool {
         // Entity::remove passes its base projection; retain the registered living owner.
         let registered = self.get_entity_by_id(entity.get_entity().entity_id);
         let entity = registered.as_deref().unwrap_or(entity);
@@ -6666,6 +6676,7 @@ impl World {
             return false;
         }
         base_entity.removed.store(true, Ordering::Release);
+        on_claim();
         self.multipart_entities.remove(&base_entity.entity_id);
 
         if let Some(vehicle) = base_entity.get_vehicle() {
