@@ -121,7 +121,10 @@ impl JavaClient {
         // Content items may intercept before either block interaction or sneak-use.
         let pre_result =
             ItemRegistry::pre_use_on_block(&mut item, player, position, face, cursor_pos);
-        if !should_try_block_placement(&pre_result) {
+        let Some(use_clicked_block) = pre_use_block_interaction(
+            &pre_result,
+            sneaking && (!held_item_empty || !off_hand_item_empty),
+        ) else {
             if pre_result.consumes_action() || !item.are_equal(&before) {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
             }
@@ -130,10 +133,10 @@ impl JavaClient {
             }
             sync_used_hand_item(player, hand, slot_index, &before, item);
             return Ok(());
-        }
+        };
 
         // Code based on the java class ServerPlayerInteractionManager
-        if !(sneaking && (!held_item_empty || !off_hand_item_empty)) {
+        if use_clicked_block {
             let result = Self::call_use_item_on(
                 player,
                 &position,
@@ -277,6 +280,53 @@ impl JavaClient {
             Err(crate::block::registry::BlockPlacingError::BlockOutOfWorld) => {
                 Err(BlockPlacingError::BlockOutOfWorld)
             }
+        }
+    }
+}
+
+// None ends dispatch; Some continues item use and selects whether block use runs first.
+const fn pre_use_block_interaction(
+    result: &BlockActionResult,
+    sneaking_with_item: bool,
+) -> Option<bool> {
+    match result {
+        BlockActionResult::Pass => Some(!sneaking_with_item),
+        BlockActionResult::SkipBlockUse => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BlockActionResult, pre_use_block_interaction};
+
+    #[test]
+    fn pre_use_can_skip_block_interaction_without_ending_item_use() {
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, false),
+            Some(false)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, true),
+            Some(false)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::Pass, false),
+            Some(true)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::Pass, true),
+            Some(false)
+        );
+        for result in [
+            BlockActionResult::Success,
+            BlockActionResult::SuccessServer,
+            BlockActionResult::Consume,
+            BlockActionResult::ConsumeWithHandCommit,
+            BlockActionResult::Fail,
+            BlockActionResult::PassToDefaultBlockAction,
+        ] {
+            assert_eq!(pre_use_block_interaction(&result, false), None);
         }
     }
 }
