@@ -40,6 +40,25 @@ impl ExperienceOrbEntity {
         }
     }
 
+    /// Consume a live orb of the expected value without awarding player XP.
+    /// The world removal claim is also used by native player pickup.
+    pub fn try_absorb(&self, expected: u32) -> bool {
+        if expected == 0 || self.pickup_value() != expected {
+            return false;
+        }
+        let world = self.entity.world.load();
+        let Some(_gate) = world.try_entity_checkpoint() else {
+            return false;
+        };
+        if !world
+            .get_entity_by_id(self.entity.entity_id)
+            .is_some_and(|entity| std::ptr::eq(entity.get_entity(), &self.entity))
+        {
+            return false;
+        }
+        world.discard_entity_with(self, || {})
+    }
+
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
 
@@ -398,9 +417,11 @@ impl EntityBase for ExperienceOrbEntity {
         } else {
             false
         };
-        if can_pickup {
-            player.living_entity.pickup(&self.entity, 1);
-            self.entity.remove();
+        if can_pickup
+            && self.entity.world.load().discard_entity_with(self, || {
+                player.living_entity.pickup(&self.entity, 1);
+            })
+        {
             let amount = self.amount as i32;
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
