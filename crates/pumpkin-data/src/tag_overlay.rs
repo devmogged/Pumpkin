@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::tag::RegistryKey;
+use crate::tag::{RegistryKey, get_tag_ids};
 
 type Memberships = HashMap<(RegistryKey, u16), Box<[Box<str>]>>;
 type BlockTags = HashMap<String, Vec<u16>>;
@@ -18,6 +18,47 @@ struct Overlay {
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static EXTRA: RwLock<Option<Overlay>> = RwLock::new(None);
+static ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
+
+/// Publishes complete item tag memberships, including empty and replaced tags.
+pub fn set_item_tags(tags: Option<HashMap<String, Vec<u16>>>) {
+    *ITEM_TAGS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = tags;
+}
+
+fn generated_item_tag_ids(tag: &str) -> Option<&'static [u16]> {
+    get_tag_ids(RegistryKey::Item, tag).or_else(|| {
+        tag.strip_prefix("minecraft:")
+            .and_then(|name| get_tag_ids(RegistryKey::Item, name))
+    })
+}
+
+/// Resolves an item tag from the latest datapack snapshot, or vanilla before loading.
+#[must_use]
+pub fn item_tag_ids(tag: &str) -> Option<Vec<u16>> {
+    let tags = ITEM_TAGS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match tags.as_ref() {
+        Some(tags) => tags.get(tag).cloned(),
+        None => generated_item_tag_ids(tag).map(<[u16]>::to_vec),
+    }
+}
+
+/// Tests effective item membership without copying the tag's IDs.
+#[must_use]
+pub fn item_tag_contains(tag: &str, id: u16) -> bool {
+    let tags = ITEM_TAGS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match tags.as_ref() {
+        Some(tags) => tags
+            .get(tag)
+            .is_some_and(|ids| ids.binary_search(&id).is_ok()),
+        None => generated_item_tag_ids(tag).is_some_and(|ids| ids.contains(&id)),
+    }
+}
 
 /// Replaces the added memberships: for each registry entry, the full names (`namespace:path`) of
 /// the tags it joins beyond the generated ones.

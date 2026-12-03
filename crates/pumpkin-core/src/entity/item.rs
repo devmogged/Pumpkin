@@ -153,6 +153,11 @@ const MERGE_DISTANCE: f64 = 0.5;
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
 
+    /// Only newly created, collectible drops may be replaced before publication.
+    pub fn eligible_for_spawn_replacement(&self) -> bool {
+        replaceable_spawn(self.item_age.load(Relaxed), self.pickup_delay.load(Relaxed))
+    }
+
     pub fn new(entity: Entity, item_stack: ItemStack) -> Self {
         // TODO: vanilla rolls velocity and yaw from the entity `random`; not seed-reproducible.
         entity.velocity.store(Vector3::new(
@@ -731,6 +736,19 @@ impl ItemEntity {
             entity.velocity_dirty.store(true, Ordering::SeqCst);
         }
     }
+}
+
+fn replaceable_spawn(age: i32, pickup_delay: i32) -> bool {
+    age == 0 && pickup_delay != INFINITE_PICKUP_DELAY
+}
+
+#[test]
+fn spawn_replacement_excludes_fake_and_aged_items() {
+    assert!(replaceable_spawn(0, 10));
+    assert!(replaceable_spawn(0, 0));
+    assert!(!replaceable_spawn(0, INFINITE_PICKUP_DELAY));
+    assert!(!replaceable_spawn(LIFETIME - 1, INFINITE_PICKUP_DELAY));
+    assert!(!replaceable_spawn(1, 10));
 }
 
 impl EntityBase for ItemEntity {

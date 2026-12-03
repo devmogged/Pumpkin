@@ -395,6 +395,15 @@ pub fn install_entity_collision_shape(hook: EntityCollisionShape) -> bool {
     ENTITY_COLLISION_SHAPE.set(hook).is_ok()
 }
 
+/// Plan a replacement for an unpublished item. Returning None keeps the drop.
+pub type ItemSpawnReplacement = fn(&ItemEntity) -> Option<Arc<dyn EntityBase>>;
+static ITEM_SPAWN_REPLACEMENT: std::sync::OnceLock<ItemSpawnReplacement> =
+    std::sync::OnceLock::new();
+
+pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
+    ITEM_SPAWN_REPLACEMENT.set(hook).is_ok()
+}
+
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
 type DurableEntityPending = fn(&World, Uuid) -> bool;
@@ -6613,6 +6622,16 @@ impl World {
         }
         if event.cancelled {
             return false;
+        }
+
+        if let Some(hook) = ITEM_SPAWN_REPLACEMENT.get()
+            && let Some(item) = entity.get_item_entity()
+            && item.eligible_for_spawn_replacement()
+            && let Some(replacement) = hook(item)
+            && replacement.get_item_entity().is_none()
+            && self.spawn_entity(replacement)
+        {
+            return true;
         }
 
         entity.init_data_tracker();

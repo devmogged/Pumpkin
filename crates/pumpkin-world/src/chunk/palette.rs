@@ -1473,6 +1473,7 @@ mod tests {
                 display_name: "Wide Palette".into(),
                 entity: None,
                 item_carrier: &Item::PAPER,
+                item_alias: None,
                 item_components: Vec::new(),
                 material: None,
                 fire: None,

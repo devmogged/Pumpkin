@@ -20,7 +20,7 @@ impl JavaClient {
         let position = use_item_on.position;
         let cursor_pos = use_item_on.cursor_pos;
 
-        let mut should_try_decrement = false;
+        let mut placed_position = None;
 
         if !player.can_interact_with_block_at(&position, 1.0) {
             // TODO: maybe log?
@@ -124,6 +124,12 @@ impl JavaClient {
         let Some(use_clicked_block) = pre_use_block_interaction(
             &pre_result,
             sneaking && (!held_item_empty || !off_hand_item_empty),
+            || {
+                server
+                    .block_registry
+                    .get_pumpkin_block(block.id)
+                    .is_some_and(|behaviour| behaviour.allows_sneak_use(block))
+            },
         ) else {
             if pre_result.consumes_action() || !item.are_equal(&before) {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
@@ -175,15 +181,26 @@ impl JavaClient {
             // Check if the item is a block, because not every item can be placed :D
             let item_id = item.item.id;
             if let Some(block) = Block::from_item_id(item_id) {
-                should_try_decrement =
+                placed_position =
                     Self::run_is_block_place(player, block, server, use_item_on, position, face)?;
             }
         }
 
-        if should_try_decrement {
-            // TODO: Config
-            // Decrease block count
-            if player.gamemode.load() != GameMode::Creative {
+        if let Some(placed_position) = placed_position {
+            let creative = player.gamemode.load() == GameMode::Creative;
+            if let Some(hook) = crate::block::registry::block_item_placed_hook() {
+                finish_placed_stack(&mut item, creative, |original, live| {
+                    hook(
+                        &world,
+                        player,
+                        original,
+                        live,
+                        hand,
+                        placed_position,
+                        world.get_block_state_id(&placed_position),
+                    );
+                });
+            } else if !creative {
                 item.decrement(1);
             }
         }
@@ -261,7 +278,7 @@ impl JavaClient {
         use_item_on: &SUseItemOn,
         location: BlockPos,
         face: BlockDirection,
-    ) -> Result<bool, BlockPlacingError> {
+    ) -> Result<Option<BlockPos>, BlockPlacingError> {
         match server
             .block_registry
             .place_block(player, block, server, use_item_on, location, face)
@@ -271,9 +288,9 @@ impl JavaClient {
                     final_block_pos,
                     VarInt(new_state.as_u32() as i32),
                 ));
-                Ok(true)
+                Ok(Some(final_block_pos))
             }
-            Ok(None) => Ok(false),
+            Ok(None) => Ok(None),
             Err(crate::block::registry::BlockPlacingError::InvalidGamemode) => {
                 Err(BlockPlacingError::InvalidGamemode)
             }
@@ -285,12 +302,13 @@ impl JavaClient {
 }
 
 // None ends dispatch; Some continues item use and selects whether block use runs first.
-const fn pre_use_block_interaction(
+fn pre_use_block_interaction(
     result: &BlockActionResult,
     sneaking_with_item: bool,
+    allows_sneak_use: impl FnOnce() -> bool,
 ) -> Option<bool> {
     match result {
-        BlockActionResult::Pass => Some(!sneaking_with_item),
+        BlockActionResult::Pass => Some(!sneaking_with_item || allows_sneak_use()),
         BlockActionResult::SkipBlockUse => Some(false),
         _ => None,
     }
@@ -303,20 +321,24 @@ mod tests {
     #[test]
     fn pre_use_can_skip_block_interaction_without_ending_item_use() {
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, false),
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, false, || true),
             Some(false)
         );
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, true),
+            pre_use_block_interaction(&BlockActionResult::SkipBlockUse, true, || true),
             Some(false)
         );
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::Pass, false),
+            pre_use_block_interaction(&BlockActionResult::Pass, false, || false),
             Some(true)
         );
         assert_eq!(
-            pre_use_block_interaction(&BlockActionResult::Pass, true),
+            pre_use_block_interaction(&BlockActionResult::Pass, true, || false),
             Some(false)
+        );
+        assert_eq!(
+            pre_use_block_interaction(&BlockActionResult::Pass, true, || true),
+            Some(true)
         );
         for result in [
             BlockActionResult::Success,
@@ -326,8 +348,51 @@ mod tests {
             BlockActionResult::Fail,
             BlockActionResult::PassToDefaultBlockAction,
         ] {
-            assert_eq!(pre_use_block_interaction(&result, false), None);
+            assert_eq!(pre_use_block_interaction(&result, false, || true), None);
+            assert_eq!(pre_use_block_interaction(&result, true, || true), None);
         }
+    }
+}
+
+fn finish_placed_stack(
+    item: &mut ItemStack,
+    creative: bool,
+    after: impl FnOnce(&ItemStack, &mut ItemStack),
+) {
+    let original = item.clone();
+    if !creative {
+        item.decrement(1);
+    }
+    after(&original, item);
+}
+
+#[cfg(test)]
+#[test]
+fn placement_callback_edits_the_remaining_stack_after_consumption() {
+    use pumpkin_nbt::tag::NbtTag;
+
+    for (count, creative, remaining) in [(2, false, 1), (1, false, 0), (2, true, 2)] {
+        let mut item = ItemStack::new(count, &Item::STONE);
+        item.set_custom_data("test", "target", NbtTag::Byte(1));
+        item.set_custom_data("test", "unrelated", NbtTag::Byte(7));
+        finish_placed_stack(&mut item, creative, |original, live| {
+            assert_eq!(original.item_count, count);
+            assert_eq!(live.item_count, remaining);
+            assert_eq!(
+                original.get_custom_data("test", "target"),
+                Some(NbtTag::Byte(1))
+            );
+            live.set_custom_data("test", "target", NbtTag::Byte(0));
+        });
+        assert_eq!(item.item_count, remaining);
+        assert_eq!(
+            item.get_custom_data("test", "target"),
+            Some(NbtTag::Byte(0))
+        );
+        assert_eq!(
+            item.get_custom_data("test", "unrelated"),
+            Some(NbtTag::Byte(7))
+        );
     }
 }
 

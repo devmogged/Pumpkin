@@ -115,6 +115,10 @@ pub struct LivingEntity {
     /// The current absorption (yellow hearts) on the entity.
     pub absorption: AtomicCell<f32>,
     pub item_use_time: AtomicI32,
+    /// Initial duration of the current use, for elapsed-tick callbacks.
+    pub item_use_duration: AtomicI32,
+    /// Original selected slot for a content main-hand use; MAX otherwise.
+    pub content_use_slot: AtomicU8,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
     pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
@@ -519,6 +523,8 @@ impl LivingEntity {
             death_animation_ticks: AtomicU8::new(20),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
+            item_use_duration: AtomicI32::new(0),
+            content_use_slot: AtomicU8::new(u8::MAX),
             item_in_use: std::sync::Mutex::new(None),
             active_hand: std::sync::Mutex::new(None),
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
@@ -1100,6 +1106,8 @@ impl LivingEntity {
             pumpkin_data::game_event::GameEvent::ItemInteractStart,
         );
         self.item_use_time.store(duration, Ordering::Relaxed);
+        self.item_use_duration.store(duration, Ordering::Relaxed);
+        self.content_use_slot.store(u8::MAX, Ordering::Relaxed);
         *self
             .item_in_use
             .lock()
@@ -1212,6 +1220,8 @@ impl LivingEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
         self.item_use_time.store(0, Ordering::Relaxed);
+        self.item_use_duration.store(0, Ordering::Relaxed);
+        self.content_use_slot.store(u8::MAX, Ordering::Relaxed);
 
         self.set_living_flag(Self::USING_ITEM_FLAG, false);
         self.set_bedrock_blocking(false);

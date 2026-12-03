@@ -317,6 +317,7 @@ fn definition(name: &str) -> BlockDefinition {
         display_name: name.into(),
         entity: None,
         item_carrier: &Item::PAPER,
+        item_alias: None,
         item_components: Vec::new(),
         material: None,
         fire: None,
@@ -334,6 +335,40 @@ fn definition(name: &str) -> BlockDefinition {
             shape: Vec::new(),
         }],
     }
+}
+
+#[test]
+fn itemless_blocks_keep_states_and_resolve_only_live_item_aliases()
+-> Result<(), Box<dyn std::error::Error>> {
+    let world = tempfile::tempdir()?;
+    let file = world.path().join("registry.dat");
+    let mut empty = definition("test:empty");
+    empty.item_alias = Some(String::new());
+    let mut alias = definition("test:alias");
+    alias.item_alias = Some("test:normal".into());
+    let definitions = [empty, alias, definition("test:normal")];
+    let first = Registry::open(&file, &definitions, &[])?;
+    let second = Registry::open(&file, &definitions, &[])?;
+    for registry in [&first, &second] {
+        let empty = registry.block("test:empty").ok_or("missing block")?;
+        let alias = registry.block("test:alias").ok_or("missing alias block")?;
+        let normal = registry
+            .block("test:normal")
+            .ok_or("missing normal block")?;
+        assert_eq!(empty.item_id, Item::AIR.id);
+        assert_eq!(alias.item_id, normal.item_id);
+        assert!(!registry.item_names.contains_key("test:empty"));
+        assert!(!registry.item_names.contains_key("test:alias"));
+        assert_eq!(registry.items.len(), 1);
+        assert_eq!(registry.items[&normal.item_id].block, Some(normal));
+        assert!(registry.state(empty.default_state.id.as_u32()).is_some());
+        assert!(registry.state(alias.default_state.id.as_u32()).is_some());
+        assert_eq!(
+            empty.id,
+            first.block("test:empty").ok_or("missing first block")?.id
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -808,4 +843,26 @@ fn block_item_defaults_preserve_carrier_and_registry_identity()
         Some(57_600)
     );
     Ok(())
+}
+
+#[test]
+fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
+    use crate::item_stack::{ItemStack, VanillaItemOverride, register_vanilla_item_override};
+
+    let torch = ItemStack::new(1, &Item::TORCH);
+    let soul_torch = ItemStack::new(1, &Item::SOUL_TORCH);
+    let coal = ItemStack::new(1, &Item::COAL);
+    assert!(!torch.is_cooking_fuel());
+    assert!(!soul_torch.is_cooking_fuel());
+    register_vanilla_item_override(&Item::TORCH, VanillaItemOverride::Fuel(200));
+    register_vanilla_item_override(&Item::TORCH, VanillaItemOverride::Fuel(400));
+    register_vanilla_item_override(&Item::SOUL_TORCH, VanillaItemOverride::Fuel(400));
+    assert!(torch.is_cooking_fuel());
+    assert_eq!(torch.cooking_fuel_ticks(false), Some(400));
+    assert_eq!(soul_torch.cooking_fuel_ticks(false), Some(400));
+    assert_eq!(torch.cooking_fuel_ticks(true), Some(200));
+    assert_eq!(coal.cooking_fuel_ticks(false), Some(1600));
+    register_vanilla_item_override(&Item::SOUL_TORCH, VanillaItemOverride::Fuel(0));
+    assert!(!soul_torch.is_cooking_fuel());
+    assert_eq!(torch.cooking_fuel_ticks(false), Some(400));
 }

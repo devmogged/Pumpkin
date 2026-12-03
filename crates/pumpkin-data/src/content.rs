@@ -24,6 +24,8 @@ pub struct BlockDefinition {
     pub display_name: String,
     pub entity: Option<String>,
     pub item_carrier: &'static Item,
+    /// None generates a block item; Some names an existing item (empty means air).
+    pub item_alias: Option<String>,
     pub item_components: Vec<(DataComponent, Box<dyn DataComponentImpl>)>,
     pub material: Option<BlockMaterial>,
     pub fire: Option<BlockFire>,
@@ -356,6 +358,19 @@ impl Registry {
         let mut block_ids = IdAllocator::new(&mut ids.blocks, BlockId::COUNT)?;
         let mut state_ids = IdAllocator::new(&mut ids.states, u32::from(BlockStateId::COUNT))?;
         let mut item_ids = IdAllocator::new(&mut ids.items, Item::VANILLA_COUNT)?;
+        // Reserve only live items, in the original allocation order, so aliases can
+        // refer to items registered later without reviving removed item identities.
+        let mut live_items = HashMap::new();
+        for name in definitions
+            .iter()
+            .filter(|def| def.item_alias.is_none())
+            .map(|def| def.name.as_str())
+            .chain(item_definitions.iter().map(|def| def.name.as_str()))
+        {
+            if live_items.insert(name, item_ids.reserve(name)?).is_some() {
+                return Err(invalid("duplicate custom item definition"));
+            }
+        }
 
         for def in definitions {
             let override_physics = physics(&def.name);
@@ -387,7 +402,19 @@ impl Registry {
                 None
             };
             let block_id = block_ids.reserve(&def.name)?;
-            let item_id = item_ids.reserve(&def.name)?;
+            let item_id = match def.item_alias.as_deref() {
+                None => live_items[def.name.as_str()],
+                Some("") => Item::AIR.id,
+                Some(alias) => live_items
+                    .get(alias)
+                    .copied()
+                    .or_else(|| {
+                        Item::from_registry_key(alias)
+                            .filter(|item| item.id < Item::VANILLA_COUNT)
+                            .map(|item| item.id)
+                    })
+                    .ok_or_else(|| invalid("unknown custom block item alias"))?,
+            };
             let mut states = Vec::with_capacity(def.states.len());
             let outputs: Vec<_> = (0..def.states.len())
                 .map(|index| comparator_output(&def.name, index))
@@ -488,14 +515,6 @@ impl Registry {
                     .unwrap_or(block_template.map_color),
                 ..block_template.clone()
             }));
-            let defaults = leak_components(&def.item_components);
-            let item = Box::leak(Box::new(Item {
-                id: item_id,
-                registry_key: name,
-                crafting_remainder: None,
-                components: merge_components(def.item_carrier, defaults),
-            }));
-
             registry.blocks.insert(block_id, block);
             if let Some(material) = &def.material {
                 registry
@@ -506,17 +525,26 @@ impl Registry {
                 registry.fire.insert(block.id, fire);
             }
             registry.names.insert(name, block);
-            registry.item_names.insert(name, item);
-            registry.items.insert(
-                item_id,
-                ItemEntry {
-                    item,
-                    carrier: def.item_carrier,
-                    wire_defaults: defaults,
-                    block: Some(block),
-                    display_name: Box::leak(def.display_name.clone().into_boxed_str()),
-                },
-            );
+            if def.item_alias.is_none() {
+                let defaults = leak_components(&def.item_components);
+                let item = Box::leak(Box::new(Item {
+                    id: item_id,
+                    registry_key: name,
+                    crafting_remainder: None,
+                    components: merge_components(def.item_carrier, defaults),
+                }));
+                registry.item_names.insert(name, item);
+                registry.items.insert(
+                    item_id,
+                    ItemEntry {
+                        item,
+                        carrier: def.item_carrier,
+                        wire_defaults: defaults,
+                        block: Some(block),
+                        display_name: Box::leak(def.display_name.clone().into_boxed_str()),
+                    },
+                );
+            }
             let pane = def.states.len() == Block::GLASS_PANE.states.len()
                 && def.states.iter().all(|state| {
                     pane_state_template(
@@ -560,7 +588,7 @@ impl Registry {
             {
                 return Err(invalid("invalid custom item definition"));
             }
-            let item_id = item_ids.reserve(&def.name)?;
+            let item_id = live_items[def.name.as_str()];
             let defaults = leak_components(&def.components);
             let components = merge_components(def.carrier, defaults);
             let wire_defaults = if def.client_components.is_empty() {

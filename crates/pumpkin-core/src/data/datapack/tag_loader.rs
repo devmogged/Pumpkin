@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::RwLock;
 
 use pumpkin_data::item::Item;
 use pumpkin_data::tag::{
@@ -9,10 +8,6 @@ use pumpkin_data::tag::{
 };
 use pumpkin_data::{Block, BlockId};
 use serde::Deserialize;
-
-// Published together on every datapack load. Unlike the gameplay overlay,
-// these memberships also record removals and empty replacement tags.
-static ADVANCEMENT_ITEM_TAGS: RwLock<Option<HashMap<String, Vec<u16>>>> = RwLock::new(None);
 
 pub(crate) fn advancement_item_tag_contains(name: &str, id: u16) -> bool {
     let full_name;
@@ -22,15 +17,7 @@ pub(crate) fn advancement_item_tag_contains(name: &str, id: u16) -> bool {
         full_name = format!("minecraft:{name}");
         &full_name
     };
-    let tags = ADVANCEMENT_ITEM_TAGS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match tags.as_ref() {
-        Some(tags) => tags
-            .get(name)
-            .is_some_and(|ids| ids.binary_search(&id).is_ok()),
-        None => get_tag_ids(RegistryKey::Item, name).is_some_and(|ids| ids.contains(&id)),
-    }
+    pumpkin_data::tag_overlay::item_tag_contains(name, id)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -190,9 +177,7 @@ pub fn publish_overlay<S1: std::hash::BuildHasher + Default, S2: std::hash::Buil
         }
     }
     pumpkin_data::tag_overlay::set_with_removals(memberships, block_tags, removed);
-    *ADVANCEMENT_ITEM_TAGS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = item_tags;
+    pumpkin_data::tag_overlay::set_item_tags(item_tags);
 }
 
 type IdLookup = fn(&str) -> Option<u16>;

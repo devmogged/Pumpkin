@@ -71,6 +71,19 @@ impl JavaClient {
                         return;
                     }
 
+                    if !state.is_air()
+                        && let Ok(face) = BlockDirection::try_from(i32::from(player_action.face))
+                        && crate::entity::player::block_attack_start_handled(
+                            player, position, state, face,
+                        )
+                    {
+                        player.stop_mining();
+                        player.reset_mining();
+                        self.sync_block_state_to_client(&world, position);
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    }
+
                     // TODO: do validation
                     // TODO: Config
                     if gamemode == GameMode::Creative {
@@ -210,7 +223,8 @@ impl JavaClient {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             == location;
-                    if gamemode != GameMode::Creative && !is_mining_target {
+                    if !is_mining_target {
+                        self.sync_block_state_to_client(&world, location);
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }

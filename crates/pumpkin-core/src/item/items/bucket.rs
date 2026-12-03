@@ -487,20 +487,19 @@ fn try_place_liquid(
             props.waterlogged = true;
             props.to_state_id(target_block)
         } else if target_block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
-            let mut props = pumpkin_data::block_properties::CandleLikeProperties::from_state_id(
-                target_state.id,
-            );
-            if props.lit {
-                world.play_sound(
-                    Sound::BlockCandleExtinguish,
-                    SoundCategory::Blocks,
-                    &place_pos.to_centered_f64(),
+            let state = target_state.id;
+            let unlit = target_block
+                .with_property(state, pumpkin_data::Property::Lit(false))
+                .unwrap_or(state);
+            if unlit != state {
+                crate::block::blocks::candles::CandleBlock::extinguish_effects(
+                    world,
+                    &place_pos,
+                    target_block,
+                    state,
                 );
-                world.emit_game_event(GameEvent::BlockChange.name(), place_pos.to_centered_f64());
-                props.lit = false;
             }
-            props.waterlogged = true;
-            props.to_state_id(target_block)
+            target_block.set_waterlogged(unlit, true).unwrap_or(state)
         } else {
             target_block
                 .set_waterlogged(target_state.id, true)
