@@ -730,3 +730,103 @@ fn end_stage_parity_hashes() {
         include_json!("../../../../../assets/tests/end_stage_hashes.json");
     verify_stage_parity(0, &stages);
 }
+
+/// Java 26.3, seed 20261120, serial decoration order captured from
+/// ChunkGenerator.applyBiomeDecoration. Compare every leaf-litter state in
+/// the original plains box, including states written across chunk boundaries.
+#[test]
+fn leaf_litter_matches_serial_java_decoration() {
+    use pumpkin_data::{Block, block_properties::LeafLitterLikeProperties};
+    use pumpkin_util::math::vector3::Vector3;
+    use std::collections::{HashMap, HashSet};
+    use std::fmt::Write as _;
+
+    let order: Vec<(i32, i32)> =
+        include_str!("../../../../../assets/tests/leaf_litter_decoration_order.csv")
+            .lines()
+            .map(|line| {
+                let (x, z) = line.split_once(',').unwrap();
+                (x.parse().unwrap(), z.parse().unwrap())
+            })
+            .collect();
+    assert!(!order.is_empty());
+    assert_eq!(
+        order.iter().copied().collect::<HashSet<_>>().len(),
+        order.len()
+    );
+    let world_gen = get_world_gen(
+        Seed(20261120),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    let mut terrain = HashSet::new();
+    let mut starts = HashSet::new();
+    for &(x, z) in &order {
+        for dx in -8..=8 {
+            for dz in -8..=8 {
+                starts.insert((x + dx, z + dz));
+                if dx.abs() <= 1 && dz.abs() <= 1 {
+                    terrain.insert((x + dx, z + dz));
+                }
+            }
+        }
+    }
+    let mut chunks = HashMap::new();
+    // Initialize structure starts before preparing the terrain neighborhood.
+    let mut starts: Vec<_> = starts.into_iter().collect();
+    starts.sort_unstable();
+    for (x, z) in starts {
+        let mut chunk = ProtoChunk::new(x, z, &world_gen);
+        chunk.step_to_biomes(generator);
+        chunk.set_structure_starts(generator);
+        chunks.insert((x, z), chunk);
+    }
+    let mut terrain: Vec<_> = terrain.into_iter().collect();
+    terrain.sort_unstable();
+    for (x, z) in terrain {
+        let chunk = chunks.get_mut(&(x, z)).unwrap();
+        chunk.set_structure_references(generator);
+        chunk.step_to_noise(generator);
+        chunk.step_to_surface(generator, &surface_biomes(&world_gen, x, z));
+        chunk.step_to_carvers(generator);
+    }
+    let mut cache = TestGridCache {
+        center_pos: order[0],
+        chunks,
+    };
+    for pos in order {
+        cache.center_pos = pos;
+        ProtoChunk::generate_features_and_structure(&mut cache, &TestBlockRegistry, generator);
+    }
+    let mut result = String::new();
+    for x in 976..=1023 {
+        for z in 1008..=1055 {
+            let chunk = &cache.chunks[&(x >> 4, z >> 4)];
+            let bottom = i32::from(chunk.bottom_y());
+            for y in bottom..bottom + i32::from(chunk.height()) {
+                let state = chunk.get_block_state(&Vector3::new(x, y, z));
+                if state.to_block_id() == Block::LEAF_LITTER {
+                    let props = LeafLitterLikeProperties::from_state_id(state);
+                    writeln!(
+                        result,
+                        "{x},{y},{z},{},{}",
+                        props.facing.to_value(),
+                        props.segment_amount
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    let expected = include_str!("../../../../../assets/tests/leaf_litter_java.csv");
+    assert_eq!(
+        result.lines().collect::<Vec<_>>(),
+        expected.lines().collect::<Vec<_>>(),
+        "leaf litter positions and properties differ from Java 26.3"
+    );
+}
