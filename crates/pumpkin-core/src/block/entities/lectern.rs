@@ -7,7 +7,7 @@ use std::{
     any::Any,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -16,12 +16,15 @@ use crate::world::World;
 use pumpkin_inventory::{Clearable, Inventory};
 
 pub struct LecternBlockEntity {
+    incarnation: u64,
     pub position: BlockPos,
     pub book: Arc<Mutex<ItemStack>>,
     pub page: AtomicUsize,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
+
+static NEXT_INCARNATION: AtomicU64 = AtomicU64::new(1);
 
 impl BlockEntity for LecternBlockEntity {
     fn resource_location(&self) -> &'static str {
@@ -49,6 +52,7 @@ impl BlockEntity for LecternBlockEntity {
         let book = Arc::new(Mutex::new(book_stack));
 
         Self {
+            incarnation: NEXT_INCARNATION.fetch_add(1, Ordering::Relaxed),
             position,
             book,
             page: AtomicUsize::new(page),
@@ -131,6 +135,7 @@ impl LecternBlockEntity {
     #[must_use]
     pub fn new(position: BlockPos) -> Self {
         Self {
+            incarnation: NEXT_INCARNATION.fetch_add(1, Ordering::Relaxed),
             position,
             book: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
             page: AtomicUsize::new(0),
@@ -142,6 +147,71 @@ impl LecternBlockEntity {
     #[must_use]
     pub fn book_inventory(self: Arc<Self>) -> Arc<dyn Inventory> {
         self
+    }
+
+    pub const fn incarnation(&self) -> u64 {
+        self.incarnation
+    }
+
+    fn valid_book(stack: &ItemStack) -> bool {
+        use pumpkin_data::item::Item;
+        stack.item_count == 1
+            && ((stack.item == &Item::WRITABLE_BOOK
+                && stack
+                    .get_data_component::<WritableBookContentImpl>()
+                    .is_some())
+                || (stack.item == &Item::WRITTEN_BOOK
+                    && stack
+                        .get_data_component::<WrittenBookContentImpl>()
+                        .is_some()))
+    }
+
+    pub fn book_snapshot(&self) -> Option<(i32, NbtCompound)> {
+        let book = self.book.lock().ok()?;
+        if !Self::valid_book(&book) {
+            return None;
+        }
+        Some((self.page.load(Ordering::Relaxed) as i32, book.to_nbt()?))
+    }
+
+    /// Compare and replace under the inventory lock; returns whether the page changed.
+    pub fn compare_book(
+        &self,
+        expected_page: i32,
+        expected: &NbtCompound,
+        replacement: ItemStack,
+        page: i32,
+    ) -> Option<bool> {
+        if !Self::valid_book(&replacement) {
+            return None;
+        }
+        let mut book = self.book.lock().ok()?;
+        if !Self::valid_book(&book)
+            || self.page.load(Ordering::Relaxed) as i32 != expected_page
+            || book.to_nbt().as_ref() != Some(expected)
+        {
+            return None;
+        }
+        let page = page.clamp(0, (Self::page_count_of(&replacement) - 1).max(0));
+        *book = replacement;
+        self.page.store(page as usize, Ordering::Relaxed);
+        self.mark_dirty();
+        Some(page != expected_page)
+    }
+
+    pub fn set_page(&self, page: i32) -> bool {
+        let Ok(book) = self.book.lock() else {
+            return false;
+        };
+        if book.is_empty() {
+            return false;
+        }
+        let page = page.clamp(0, (Self::page_count_of(&book) - 1).max(0)) as usize;
+        if self.page.swap(page, Ordering::Relaxed) == page {
+            return false;
+        }
+        self.mark_dirty();
+        true
     }
 
     /// Number of pages in a writable or written book, `0` for anything else.
@@ -214,6 +284,7 @@ impl Inventory for LecternBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::swap(&mut removed, &mut *guard);
+        self.page.store(0, Ordering::Relaxed);
         self.mark_dirty();
         removed
     }
@@ -227,15 +298,19 @@ impl Inventory for LecternBlockEntity {
             return ItemStack::EMPTY.clone();
         }
         let res = stack.split(amount);
+        if stack.is_empty() {
+            self.page.store(0, Ordering::Relaxed);
+        }
         self.mark_dirty();
         res
     }
 
     fn set_stack(&self, _slot: usize, stack: ItemStack) {
-        *self
+        let mut book = self
             .book
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *book = stack;
         // A freshly placed book always opens on its first page.
         self.page.store(0, Ordering::Relaxed);
         self.mark_dirty();
@@ -253,7 +328,6 @@ impl Inventory for LecternBlockEntity {
         if !update(&mut book) {
             return false;
         }
-        drop(book);
         self.page.store(0, Ordering::Relaxed);
         self.mark_dirty();
         true
@@ -271,10 +345,12 @@ impl Inventory for LecternBlockEntity {
 
 impl Clearable for LecternBlockEntity {
     fn clear(&self) {
-        *self
+        let mut book = self
             .book
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::EMPTY.clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *book = ItemStack::EMPTY.clone();
+        self.page.store(0, Ordering::Relaxed);
         self.mark_dirty();
     }
 }
@@ -304,6 +380,35 @@ pub fn build_lectern_actor(
 mod tests {
     use super::*;
     use pumpkin_data::item::Item;
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "fixture assertions")]
+    fn compare_book_preserves_inventory_and_rejects_stale_snapshots() {
+        let lectern = Arc::new(LecternBlockEntity::new(BlockPos::new(0, 64, 0)));
+        let inventory = lectern.clone().book_inventory();
+        lectern.set_stack(0, ItemStack::new(1, &Item::WRITABLE_BOOK));
+        let (page, expected) = lectern.book_snapshot().unwrap();
+        let mut replacement = ItemStack::new(1, &Item::WRITTEN_BOOK);
+        replacement.set_data_component(WrittenBookContentImpl {
+            title: "Display".into(),
+            author: "Fixture".into(),
+            generation: 0,
+            pages: Vec::new(),
+            resolved: true,
+        });
+        assert_eq!(
+            lectern.compare_book(page, &expected, replacement.clone(), 99),
+            Some(false)
+        );
+        assert_eq!(inventory.get_stack(0).item, &Item::WRITTEN_BOOK);
+        assert_eq!(
+            lectern.compare_book(page, &expected, replacement.clone(), 0),
+            None
+        );
+        let (page, expected) = lectern.book_snapshot().unwrap();
+        assert_eq!(inventory.remove_stack(0).item, &Item::WRITTEN_BOOK);
+        assert_eq!(lectern.compare_book(page, &expected, replacement, 0), None);
+    }
 
     #[test]
     fn lectern_actor_builder() {
