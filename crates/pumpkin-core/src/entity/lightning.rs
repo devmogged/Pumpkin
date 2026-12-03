@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering},
 };
 
@@ -20,12 +20,20 @@ use crate::entity::{Entity, EntityBase};
 use crate::server::Server;
 use crate::world::World;
 
+pub type FirstStrikeHook = fn(&World, Vector3<f64>, Option<u64>);
+static FIRST_STRIKE: OnceLock<FirstStrikeHook> = OnceLock::new();
+
+pub fn install_first_strike_hook(hook: FirstStrikeHook) -> bool {
+    FIRST_STRIKE.set(hook).is_ok()
+}
+
 pub struct LightningBoltEntity {
     entity: Entity,
     life: AtomicI32,
     seed: AtomicI64,
     flashes: AtomicI32,
     visual_only: AtomicBool,
+    origin: OnceLock<u64>,
     cause: Mutex<Option<Weak<Player>>>,
     hit_entities: Mutex<FxHashSet<i32>>,
     blocks_set_on_fire: AtomicI32,
@@ -42,6 +50,7 @@ impl LightningBoltEntity {
             seed: AtomicI64::new(seed),
             flashes: AtomicI32::new(flashes),
             visual_only: AtomicBool::new(false),
+            origin: OnceLock::new(),
             cause: Mutex::new(None),
             hit_entities: Mutex::new(FxHashSet::default()),
             blocks_set_on_fire: AtomicI32::new(0),
@@ -50,6 +59,11 @@ impl LightningBoltEntity {
 
     pub fn set_visual_only(&self, visual_only: bool) {
         self.visual_only.store(visual_only, Ordering::Relaxed);
+    }
+
+    /// Attach the caller's opaque marker before spawning the bolt.
+    pub fn set_origin(&self, origin: u64) -> bool {
+        self.origin.set(origin).is_ok()
     }
 
     pub fn is_visual_only(&self) -> bool {
@@ -219,6 +233,11 @@ impl EntityBase for LightningBoltEntity {
 
             self.power_lightning_rod(&world);
             self.clear_copper_on_lightning_strike(&world);
+            if !self.is_visual_only()
+                && let Some(hook) = FIRST_STRIKE.get()
+            {
+                hook(&world, pos, self.origin.get().copied());
+            }
         }
 
         let new_life = life - 1;
