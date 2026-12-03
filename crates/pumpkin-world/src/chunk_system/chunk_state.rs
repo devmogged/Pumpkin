@@ -336,10 +336,9 @@ impl Chunk {
             }
         }
 
+        let mut preserved_tags = NbtCompound::new();
         let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
-            let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
-                proto_chunk.x,
-                proto_chunk.z,
+            let collectors = || {
                 proto_chunk
                     .structure_starts
                     .iter()
@@ -359,7 +358,16 @@ impl Chunk {
                             .structure_references
                             .iter()
                             .map(|(k, col)| (*k, col.as_ref())),
-                    ),
+                    )
+            };
+            preserved_tags.put_list(
+                crate::chunk::STRUCTURE_BOUNDS_TAG,
+                crate::chunk::encode_structure_bounds(collectors()),
+            );
+            let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
+                proto_chunk.x,
+                proto_chunk.z,
+                collectors(),
             );
             std::sync::OnceLock::from(bounds)
         } else {
@@ -382,7 +390,7 @@ impl Chunk {
             blending_data: proto_chunk.blending_data,
             inhabited_time: AtomicU64::new(0),
             custom_data: Mutex::new(NbtCompound::new()),
-            preserved_tags: Mutex::new(NbtCompound::new()),
+            preserved_tags: Mutex::new(preserved_tags),
             structure_spawn_bounds,
         };
 
