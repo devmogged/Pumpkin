@@ -8519,6 +8519,119 @@ impl World {
             .flatten()
     }
 
+    /// Read an occupied lectern's exact stack, page and live identity without loading chunks.
+    pub fn lectern_book_snapshot(
+        &self,
+        pos: &BlockPos,
+    ) -> Option<(BlockStateId, u64, i32, NbtCompound)> {
+        use crate::block::entities::lectern::LecternBlockEntity;
+        use pumpkin_data::block_properties::LecternLikeProperties;
+        let entity = self.get_block_entity(pos)?;
+        let _mutation = self.block_mutation();
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        self.level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                let entities = self.block_entities.get(&chunk_pos)?;
+                let current = entities.get(pos)?;
+                if !Arc::ptr_eq(current, &entity) {
+                    return None;
+                }
+                let lectern = current.as_any().downcast_ref::<LecternBlockEntity>()?;
+                chunk
+                    .section
+                    .with_block_absolute_y(
+                        relative.x as usize,
+                        relative.y,
+                        relative.z as usize,
+                        |state| {
+                            if Block::from_state_id(state) != &Block::LECTERN
+                                || !LecternLikeProperties::from_state_id(state).has_book
+                            {
+                                return None;
+                            }
+                            let (page, book) = lectern.book_snapshot()?;
+                            Some((state, lectern.incarnation(), page, book))
+                        },
+                    )
+                    .flatten()
+            })
+            .flatten()
+    }
+
+    /// Replace the live inventory only while the loaded lectern and exact snapshot match.
+    pub fn compare_lectern_book(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        expected_state: BlockStateId,
+        incarnation: u64,
+        expected_page: i32,
+        expected: &NbtCompound,
+        replacement: pumpkin_data::item_stack::ItemStack,
+        page: i32,
+    ) -> bool {
+        use crate::block::blocks::lectern::LecternBlock;
+        use crate::block::entities::lectern::LecternBlockEntity;
+        use pumpkin_data::block_properties::LecternLikeProperties;
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        let changed = {
+            let _mutation = self.block_mutation();
+            self.level
+                .read_chunk_sync(&chunk_pos, |chunk| {
+                    let _pending = chunk
+                        .pending_block_entities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let entities = self.block_entities.get(&chunk_pos)?;
+                    let current = entities.get(pos)?;
+                    let lectern = current.as_any().downcast_ref::<LecternBlockEntity>()?;
+                    if lectern.incarnation() != incarnation {
+                        return None;
+                    }
+                    chunk
+                        .section
+                        .with_block_absolute_y(
+                            relative.x as usize,
+                            relative.y,
+                            relative.z as usize,
+                            |state| {
+                                if state != expected_state
+                                    || Block::from_state_id(state) != &Block::LECTERN
+                                    || !LecternLikeProperties::from_state_id(state).has_book
+                                {
+                                    return None;
+                                }
+                                let page_changed = lectern.compare_book(
+                                    expected_page,
+                                    expected,
+                                    replacement,
+                                    page,
+                                )?;
+                                chunk.mark_dirty(true);
+                                Some((current.clone(), page_changed))
+                            },
+                        )
+                        .flatten()
+                })
+                .flatten()
+        };
+        let Some((entity, page_changed)) = changed else {
+            return false;
+        };
+        self.update_block_entity(&entity);
+        if page_changed
+            && self
+                .get_block_entity(pos)
+                .is_some_and(|current| Arc::ptr_eq(&current, &entity))
+            && self.get_block_state_id_if_loaded(pos).is_some_and(|state| {
+                Block::from_state_id(state) == &Block::LECTERN
+                    && LecternLikeProperties::from_state_id(state).has_book
+            })
+        {
+            LecternBlock::pulse(self, pos);
+        }
+        true
+    }
+
     /// Compare state, incarnation and saved custom fields, then commit the
     /// new fields to the live entity and its loaded chunk's saved copy.
     /// No mod callbacks or network operations run under these locks.
