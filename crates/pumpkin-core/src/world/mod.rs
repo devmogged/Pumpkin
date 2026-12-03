@@ -5478,7 +5478,7 @@ impl World {
         Some(entities)
     }
 
-    /// Persist a fenced item record, acknowledge its external transaction, and
+    /// Persist a fenced item or interaction record, acknowledge its external transaction, and
     /// only then allow it to enter the live entity set. An unacknowledged
     /// record is preserved by chunk activation and ordinary snapshots.
     pub async fn publish_durable_entity(
@@ -5490,7 +5490,7 @@ impl World {
             return false;
         };
         if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || record.get_string("id") != Some("minecraft:item")
+            || !matches!(record.get_string("id"), Some("minecraft:item" | "minecraft:interaction"))
         {
             return false;
         }
