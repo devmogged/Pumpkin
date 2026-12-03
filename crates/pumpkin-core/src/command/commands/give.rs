@@ -1,7 +1,7 @@
+use pumpkin_protocol::codec::item_stack_seralizer::item_hover_event;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
-use pumpkin_protocol::codec::item_stack_seralizer::item_hover_event;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::core::integer::IntegerArgumentType;
@@ -57,7 +57,7 @@ impl CommandExecutor for GiveExecutor {
                     TextComponent::text("[")
                         .add_child(item.translated_name())
                         .add_child(TextComponent::text("]"))
-                        .hover_event(hover.clone()),
+                        .hover_event(hover),
                     targets[0].as_ref().get_display_name(),
                 ],
             )
@@ -70,7 +70,7 @@ impl CommandExecutor for GiveExecutor {
                     TextComponent::text("[")
                         .add_child(item.translated_name())
                         .add_child(TextComponent::text("]"))
-                        .hover_event(hover.clone()),
+                        .hover_event(hover),
                     TextComponent::text(targets.len().to_string()),
                 ],
             )
