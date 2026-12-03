@@ -105,6 +105,7 @@ impl Region<'_> {
             .filter(|chunk| chunk.stage >= StagedChunkEnum::Carvers)
     }
 
+    #[must_use]
     pub fn read(&self, pos: Vector3<i32>) -> Option<BlockStateId> {
         if (pos.x >> 4).abs_diff(self.center_x) > 1 || (pos.z >> 4).abs_diff(self.center_z) > 1 {
             return None;
@@ -113,6 +114,7 @@ impl Region<'_> {
     }
 
     /// Frozen post-carver world-surface height (exclusive) for available columns.
+    #[must_use]
     pub fn surface_height(&self, x: i32, z: i32) -> Option<i32> {
         self.sample_chunk(x, z)
             .map(|chunk| chunk.top_block_wg_height_exclusive(x, z))
@@ -171,7 +173,7 @@ impl Region<'_> {
 /// Stable independent random stream; adding or reordering features never shifts
 /// a previously registered feature's stream or any vanilla decoration seed.
 fn feature_seed(world_seed: u64, id: &str, x: i32, z: i32) -> u64 {
-    let salt = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+    let salt = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
     });
     let mut seed = world_seed ^ salt ^ ((x as u32 as u64) << 32 | z as u32 as u64);
