@@ -1840,7 +1840,8 @@ pub struct Entity {
     /// Vanilla `getDefaultDimensions` when it differs from the type size (baby, slime, ...)
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
     /// Embedder collision overrides, restored from the registered type on load.
-    pub native_dimensions: AtomicCell<Option<EntityDimensions>>,
+    pub(crate) native_dimensions: AtomicCell<Option<EntityDimensions>>,
+    pub(crate) native_dimensions_dirty: AtomicBool,
     /// Embedder sound selection, restored from the registered mob type on load.
     pub mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
     /// Transient, world-axis-aligned attack regions relative to the entity origin.
@@ -2164,6 +2165,7 @@ impl Entity {
             entity_dimension: AtomicCell::new(bounding_box_size),
             default_dimensions: AtomicCell::new(None),
             native_dimensions: AtomicCell::new(None),
+            native_dimensions_dirty: AtomicBool::new(false),
             mob_sounds: std::sync::OnceLock::new(),
             multipart_regions: std::sync::RwLock::new(Vec::new()),
             immovable: AtomicBool::new(false),
@@ -4996,6 +4998,15 @@ impl Entity {
         self.refresh_dimensions();
     }
 
+    /// Install custom adult dimensions and synchronize them to tracking clients.
+    pub fn set_native_dimensions(&self, dimensions: EntityDimensions) {
+        let first = self.native_dimensions.swap(Some(dimensions)).is_none();
+        self.refresh_dimensions();
+        if first {
+            self.native_dimensions_dirty.store(true, Ordering::Release);
+        }
+    }
+
     /// Vanilla `LivingEntity.getHitbox`: the bounding box, with the bottom clipped
     /// to the vehicle seat when riding.
     #[must_use]
@@ -5019,6 +5030,9 @@ impl Entity {
     fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList) {
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
+        if old != dimensions && self.native_dimensions.load().is_some() {
+            self.native_dimensions_dirty.store(true, Ordering::Release);
+        }
         // Vanilla `reapplyPosition`: the box is rebuilt even at the same size
         self.bounding_box.store(Self::make_bounding_box(
             self.entity_type,
