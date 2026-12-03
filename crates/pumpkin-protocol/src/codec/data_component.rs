@@ -2822,11 +2822,11 @@ impl DataComponentCodec<Self> for OminousBottleAmplifierImpl {
 impl DataComponentCodec<Self> for JukeboxPlayableImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         match self {
-            Self::Named(key) => {
-                let name = key.strip_prefix("minecraft:").unwrap_or(key);
-                let id = pumpkin_data::jukebox_song::JukeboxSong::from_name(name)
-                    .ok_or_else(|| WritingError::Message(format!("Unknown jukebox song {key}")))?;
-                seq.write_var_int(&VarInt(id.get_id() as i32 + 1))
+            Self::Named(_) | Self::DynamicNamed(_) => {
+                let id = self.registry_id().ok_or_else(|| {
+                    WritingError::Message(format!("Unknown jukebox song {self:?}"))
+                })?;
+                seq.write_var_int(&VarInt(id as i32 + 1))
             }
             Self::Inline {
                 sound,
@@ -2855,11 +2855,9 @@ impl DataComponentCodec<Self> for JukeboxPlayableImpl {
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let raw = seq.get_var_int()?.0;
         if raw > 0 {
-            return Self::song_from_id((raw - 1) as u32)
-                .map(|song| Self::Named(Self::song_registry_key(song)))
-                .ok_or_else(|| {
-                    ReadingError::Message(format!("Unknown jukebox song holder {raw}"))
-                });
+            return Self::from_registry_id((raw - 1) as u32).ok_or_else(|| {
+                ReadingError::Message(format!("Unknown jukebox song holder {raw}"))
+            });
         }
         if raw < 0 {
             return Err(ReadingError::Message(
@@ -3688,6 +3686,32 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "fixture assertions")]
+    fn dynamic_jukebox_song_roundtrip() {
+        let key = "test:record";
+        let mut definition = pumpkin_nbt::compound::NbtCompound::new();
+        definition.put_string("sound_event", "test:music".to_owned());
+        definition.put_string("description", "Test record".to_owned());
+        definition.put_float("length_in_seconds", 12.5);
+        definition.put_int("comparator_output", 7);
+        let song = JukeboxPlayableImpl::read_data(&NbtTag::Compound(definition)).unwrap();
+        JukeboxPlayableImpl::replace_song_registry(vec![(22, key.to_owned(), Some(song))]);
+
+        let mut component = pumpkin_nbt::compound::NbtCompound::new();
+        component.put_string("song", key.to_owned());
+        let playable = JukeboxPlayableImpl::read_data(&NbtTag::Compound(component)).unwrap();
+        assert_eq!(playable.write_data().extract_string(), Some(key));
+        let mut bytes = Vec::new();
+        playable.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes, [23]);
+        let decoded = JukeboxPlayableImpl::deserialize(&mut bytes.as_slice()).unwrap();
+        assert_eq!(decoded, playable);
+        assert_eq!(decoded.length_in_ticks(), Some(250));
+        assert_eq!(decoded.comparator_output(), Some(7));
+        JukeboxPlayableImpl::replace_song_registry(Vec::new());
+    }
 
     fn textured_profile() -> ProfileImpl {
         ProfileImpl {

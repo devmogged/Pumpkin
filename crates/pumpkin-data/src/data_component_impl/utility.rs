@@ -1169,6 +1169,7 @@ impl DataComponentImpl for ProfileImpl {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub enum JukeboxPlayableImpl {
     Named(&'static str),
+    DynamicNamed(String),
     Inline {
         sound: String,
         range_bits: Option<u32>,
@@ -1177,7 +1178,79 @@ pub enum JukeboxPlayableImpl {
         comparator_output: u8,
     },
 }
+
+// The component stream codec has no world context. Publish the synced song
+// registry in network ID order when datapacks are applied.
+type SongRegistryEntry = (u32, String, Option<JukeboxPlayableImpl>);
+static JUKEBOX_SONGS: std::sync::RwLock<Vec<SongRegistryEntry>> =
+    std::sync::RwLock::new(Vec::new());
+
 impl JukeboxPlayableImpl {
+    pub fn replace_song_registry(entries: Vec<SongRegistryEntry>) {
+        *JUKEBOX_SONGS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = entries;
+    }
+
+    #[must_use]
+    pub fn named(key: &str) -> Self {
+        let name = key.strip_prefix("minecraft:").unwrap_or(key);
+        crate::jukebox_song::JukeboxSong::from_name(name).map_or_else(
+            || {
+                Self::DynamicNamed(if key.contains(':') {
+                    key.to_owned()
+                } else {
+                    format!("minecraft:{key}")
+                })
+            },
+            |song| Self::Named(Self::song_registry_key(song)),
+        )
+    }
+
+    #[must_use]
+    pub fn named_key(&self) -> Option<&str> {
+        match self {
+            Self::Named(key) => Some(key),
+            Self::DynamicNamed(key) => Some(key),
+            Self::Inline { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn registry_id(&self) -> Option<u32> {
+        let key = self.named_key()?;
+        let entries = JUKEBOX_SONGS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((id, _, _)) = entries.iter().find(|(_, name, _)| name == key) {
+            return Some(*id);
+        }
+        crate::jukebox_song::JukeboxSong::from_name(key.strip_prefix("minecraft:").unwrap_or(key))
+            .map(|song| crate::jukebox_song::JukeboxSong::get_id(&song))
+    }
+
+    #[must_use]
+    pub fn from_registry_id(id: u32) -> Option<Self> {
+        let entries = JUKEBOX_SONGS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, key, _)) = entries.iter().find(|(raw_id, _, _)| *raw_id == id) {
+            return Some(Self::named(key));
+        }
+        Self::song_from_id(id).map(|song| Self::Named(Self::song_registry_key(song)))
+    }
+
+    fn registered_song(&self) -> Option<Self> {
+        let key = self.named_key()?;
+        JUKEBOX_SONGS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(_, name, _)| name == key)
+            .and_then(|(_, _, song)| song.clone())
+            .filter(|song| matches!(song, Self::Inline { .. }))
+    }
+
     #[must_use]
     pub const fn song_registry_key(song: crate::jukebox_song::JukeboxSong) -> &'static str {
         use crate::jukebox_song::JukeboxSong;
@@ -1238,21 +1311,27 @@ impl JukeboxPlayableImpl {
     }
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        if let Some(raw_song) = data
-            .extract_string()
-            .or_else(|| data.extract_compound().and_then(|c| c.get_string("song")))
-        {
-            let song = crate::jukebox_song::JukeboxSong::from_name(
-                raw_song.strip_prefix("minecraft:").unwrap_or(raw_song),
-            )?;
-            return Some(Self::Named(Self::song_registry_key(song)));
+        let data = data
+            .extract_compound()
+            .and_then(|c| c.get("song"))
+            .unwrap_or(data);
+        if let Some(raw_song) = data.extract_string() {
+            return Some(Self::named(raw_song));
         }
 
         let data = data.extract_compound()?;
-        let sound = data.get_compound("sound_event")?;
+        let (sound, range) = if let Some(sound) = data.get_string("sound_event") {
+            (sound, None)
+        } else {
+            let sound = data.get_compound("sound_event")?;
+            (
+                sound.get_string("sound_id")?,
+                sound.get_numeric_float("range"),
+            )
+        };
         Self::inline(
-            sound.get_string("sound_id")?.to_owned(),
-            sound.get_numeric_float("range"),
+            sound.to_owned(),
+            range,
             pumpkin_util::text::TextComponent::from_nbt(data.get("description")?),
             data.get_numeric_float("length_in_seconds")?,
             data.get_numeric_int("comparator_output")?,
@@ -1283,6 +1362,9 @@ impl JukeboxPlayableImpl {
     }
 
     pub fn length_in_ticks(&self) -> Option<u64> {
+        if let Some(song) = self.registered_song() {
+            return song.length_in_ticks();
+        }
         match self {
             Self::Named(key) => {
                 let name = key.strip_prefix("minecraft:").unwrap_or(key);
@@ -1291,10 +1373,14 @@ impl JukeboxPlayableImpl {
             Self::Inline { length_bits, .. } => {
                 Some((f64::from(f32::from_bits(*length_bits)) * 20.0).ceil() as u64)
             }
+            Self::DynamicNamed(_) => None,
         }
     }
 
     pub fn comparator_output(&self) -> Option<u8> {
+        if let Some(song) = self.registered_song() {
+            return song.comparator_output();
+        }
         match self {
             Self::Named(key) => {
                 let name = key.strip_prefix("minecraft:").unwrap_or(key);
@@ -1304,6 +1390,7 @@ impl JukeboxPlayableImpl {
             Self::Inline {
                 comparator_output, ..
             } => Some(*comparator_output),
+            Self::DynamicNamed(_) => None,
         }
     }
 }
@@ -1311,6 +1398,7 @@ impl DataComponentImpl for JukeboxPlayableImpl {
     fn write_data(&self) -> NbtTag {
         match self {
             Self::Named(key) => NbtTag::String((*key).into()),
+            Self::DynamicNamed(key) => NbtTag::String(key.clone().into()),
             Self::Inline {
                 sound,
                 range_bits,
