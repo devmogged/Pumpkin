@@ -2,7 +2,7 @@ use pumpkin_data::Block;
 use pumpkin_util::{
     BlockDirection,
     math::block_box::BlockBox,
-    random::{RandomGenerator, RandomImpl},
+    random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
 };
 
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
 pub struct BridgeEndPiece {
     pub piece: NetherFortressPiece,
     /// Seed used so the crumbling geometry is deterministic per world seed.
-    pub seed: u32,
+    pub seed: i32,
 }
 
 impl BridgeEndPiece {
@@ -42,7 +42,7 @@ impl BridgeEndPiece {
             return None;
         }
 
-        let seed = random.next_i32() as u32;
+        let seed = random.next_i32();
         let mut piece = NetherFortressPiece::new(
             StructurePieceType::NetherFortressBridgeEnd,
             chain_length,
@@ -50,6 +50,11 @@ impl BridgeEndPiece {
         );
         piece.piece.set_facing(Some(orientation));
         Some(Box::new(Self { piece, seed }))
+    }
+
+    fn geometry_random(&self) -> LegacyRand {
+        // Java widens the signed nextInt() seed to a long.
+        LegacyRand::from_seed(i64::from(self.seed) as u64)
     }
 }
 
@@ -78,8 +83,7 @@ impl StructurePieceBase for BridgeEndPiece {
         let nb = Block::NETHER_BRICKS.default_state;
 
         // Use a seeded local random so geometry is deterministic.
-        let mut rng =
-            pumpkin_util::random::legacy_rand::LegacyRand::from_seed((self.seed as i64) as u64);
+        let mut rng = self.geometry_random();
 
         for i in 0..=4i32 {
             for j in 3..=4i32 {
@@ -105,5 +109,33 @@ impl StructurePieceBase for BridgeEndPiece {
                 p.fill_with_outline(chunk, &bb, false, i, j, 0, i, j, k, nb, nb);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_end_negative_seed_matches_java() {
+        let mut random = LegacyRand::from_seed(0);
+        let mut collector = StructurePiecesCollector::new();
+        let piece = BridgeEndPiece::create(
+            &mut collector,
+            &mut random,
+            0,
+            64,
+            0,
+            BlockDirection::North,
+            0,
+        )
+        .unwrap();
+        let bridge = piece.as_any().downcast_ref::<BridgeEndPiece>().unwrap();
+        let mut rng = bridge.geometry_random();
+
+        // Java Random(0).nextInt() is -1155484576; the first ten
+        // nextInt(8) calls after reseeding determine the bridge's middle rows.
+        let lengths: [i32; 10] = std::array::from_fn(|_| rng.next_bounded_i32(8));
+        assert_eq!(lengths, [4, 2, 0, 3, 7, 6, 7, 5, 6, 0]);
     }
 }
