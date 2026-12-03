@@ -40,6 +40,29 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     Cow::Owned(view)
 }
 
+/// Build chat hover data using the same client-visible stack as packet encoding.
+pub fn item_hover_event(stack: &ItemStack, count: i32) -> pumpkin_util::text::hover::HoverEvent {
+    use pumpkin_util::text::hover::{HoverEvent, ItemComponents};
+
+    let view = vanilla_stack(stack);
+    let mut components = pumpkin_nbt::NbtCompound::new();
+    for (id, data) in &view.patch {
+        if !id.is_persistent() {
+            continue;
+        }
+        if let Some(data) = data {
+            components.put(id.to_name(), data.write_data());
+        } else {
+            components.put(&format!("!{}", id.to_name()), NbtTag::Compound(pumpkin_nbt::NbtCompound::new()));
+        }
+    }
+    HoverEvent::ShowItem {
+        id: view.item.identifier(),
+        count: Some(count),
+        components: (!view.patch.is_empty()).then(|| ItemComponents::from_nbt(&components)),
+    }
+}
+
 pub(super) fn restore_content_item(mut stack: ItemStack) -> ItemStack {
     if let Some(model) = stack.get_data_component::<ItemModelImpl>()
         && let Some(item) = Item::from_registry_key(&model.id)
