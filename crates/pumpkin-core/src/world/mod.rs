@@ -5490,7 +5490,10 @@ impl World {
             return false;
         };
         if record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
-            || !matches!(record.get_string("id"), Some("minecraft:item" | "minecraft:interaction"))
+            || !matches!(
+                record.get_string("id"),
+                Some("minecraft:item" | "minecraft:interaction")
+            )
         {
             return false;
         }
