@@ -1,6 +1,6 @@
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::tag::{RegistryKey, get_tag_ids};
+use pumpkin_data::tag_overlay;
 use pumpkin_data::translation;
 use pumpkin_util::text::TextComponent;
 
@@ -61,13 +61,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ItemPredicateArgumentT
             } else {
                 format!("minecraft:{tag_str}")
             };
-            let stripped = normalized.strip_prefix("minecraft:").unwrap_or(&normalized);
-
-            let tag_ids = get_tag_ids(RegistryKey::Item, &normalized)
-                .or_else(|| get_tag_ids(RegistryKey::Item, stripped));
-
-            let items = match tag_ids {
-                Some(ids) => ids.to_vec(),
+            let items = match tag_overlay::item_tag_ids(&normalized) {
+                Some(ids) => ids,
                 None => {
                     return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
                 }
@@ -169,5 +164,51 @@ impl ItemPredicateArgumentType {
         name: &str,
     ) -> Result<ItemPredicate, CommandSyntaxError> {
         Ok(context.get_argument::<ItemPredicate>(name)?.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::DummySource;
+    use std::collections::HashMap;
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "fixture assertions")]
+    fn item_predicates_resolve_effective_tags() {
+        let parse = |input| {
+            ArgumentType::<DummySource>::parse(
+                &ItemPredicateArgumentType,
+                &mut StringReader::new(input),
+            )
+        };
+        let stick = ItemStack::new(1, &Item::STICK);
+        let stone = ItemStack::new(1, &Item::STONE);
+        let axe = ItemStack::new(1, &Item::IRON_AXE);
+        assert!(parse("#axes").unwrap().test(&axe));
+
+        tag_overlay::set_item_tags(Some(HashMap::from([
+            ("test:runtime".to_owned(), vec![Item::STICK.id]),
+            ("test:empty".to_owned(), vec![]),
+            ("minecraft:axes".to_owned(), vec![Item::STONE.id]),
+        ])));
+        let runtime = parse("#test:runtime").unwrap();
+        assert!(runtime.test(&stick));
+        assert!(!runtime.test(&stone));
+        assert!(!parse("#test:empty").unwrap().test(&stick));
+        assert!(matches!(parse("#test:unknown"), Err(err) if err.is(&ERROR_UNKNOWN_TAG)));
+        let replaced = parse("#axes").unwrap();
+        assert!(replaced.test(&stone));
+        assert!(!replaced.test(&axe));
+
+        tag_overlay::set_item_tags(Some(HashMap::from([(
+            "test:runtime".to_owned(),
+            vec![Item::STONE.id],
+        )])));
+        let reloaded = parse("#test:runtime").unwrap();
+        assert!(reloaded.test(&stone));
+        assert!(!reloaded.test(&stick));
+        assert!(matches!(parse("#axes"), Err(err) if err.is(&ERROR_UNKNOWN_TAG)));
+        tag_overlay::set_item_tags(None);
     }
 }
