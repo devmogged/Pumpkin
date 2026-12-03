@@ -1109,11 +1109,11 @@ mod runtime {
     }
 
     fn spawn_override(
-        category: String,
+        category: &str,
         spawn: super::SpawnOverrideStruct,
     ) -> Option<SpawnOverride> {
         use pumpkin_data::entity::MobCategory;
-        let category = match category.as_str() {
+        let category = match category {
             "monster" => &MobCategory::MONSTER,
             "creature" => &MobCategory::CREATURE,
             "ambient" => &MobCategory::AMBIENT,
@@ -1219,7 +1219,7 @@ mod runtime {
                 spawn_overrides: leak_slice(
                     self.spawn_overrides
                         .into_iter()
-                        .filter_map(|(category, spawn)| spawn_override(category, spawn))
+                        .filter_map(|(category, spawn)| spawn_override(&category, spawn))
                         .collect(),
                 ),
                 is_beached: self.is_beached,
