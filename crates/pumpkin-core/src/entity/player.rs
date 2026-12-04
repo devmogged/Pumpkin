@@ -998,6 +998,9 @@ impl Player {
             Vector3::new(0.0, 100.0, 0.0),
             &EntityType::PLAYER,
         ));
+        if !matches!(client.as_ref(), ClientPlatform::Bedrock(_)) {
+            Self::update_creative_reach(&living_entity, gamemode);
+        }
         living_entity.entity.invulnerable.store(
             matches!(gamemode, GameMode::Creative | GameMode::Spectator),
             Ordering::Relaxed,
@@ -3534,6 +3537,7 @@ impl Player {
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
     #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
+        self.sync_creative_reach();
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
@@ -5526,9 +5530,60 @@ impl Player {
         client.try_enqueue_client_packet(&packet);
     }
 
+    // Vanilla ServerPlayer.updatePlayerAttributes: these modifiers are transient and
+    // participate in the normal attribute operation order and sanitization.
+    fn update_creative_reach(living: &LivingEntity, gamemode: GameMode) -> bool {
+        let mut attributes = living
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = false;
+        for (attribute, id, amount) in [
+            (
+                Attributes::BLOCK_INTERACTION_RANGE,
+                "minecraft:creative_mode_block_range",
+                0.5,
+            ),
+            (
+                Attributes::ENTITY_INTERACTION_RANGE,
+                "minecraft:creative_mode_entity_range",
+                2.0,
+            ),
+        ] {
+            if let Some(instance) = attributes.get_mut(&attribute.id) {
+                if gamemode == GameMode::Creative {
+                    changed |=
+                        instance.set_named_modifier(id, amount, ModifierOperation::Add, false);
+                } else if instance.modifiers.iter().any(|modifier| modifier.id == id) {
+                    instance.remove_modifier(id);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn sync_creative_reach(&self) {
+        if !matches!(self.client.as_ref(), ClientPlatform::Bedrock(_))
+            && Self::update_creative_reach(&self.living_entity, self.gamemode.load())
+        {
+            self.send_interaction_range_attributes();
+        }
+    }
+
+    pub(crate) fn send_interaction_range_attributes(&self) {
+        crate::entity::attributes::send_attribute_updates_for_living(
+            &self.living_entity,
+            vec![
+                Attributes::BLOCK_INTERACTION_RANGE,
+                Attributes::ENTITY_INTERACTION_RANGE,
+            ],
+        );
+    }
+
     pub fn block_interaction_range(&self) -> f64 {
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
-        if self.gamemode.load() == GameMode::Creative {
+        if is_bedrock && self.gamemode.load() == GameMode::Creative {
             5.0
         } else if is_bedrock {
             let attr = self
@@ -5543,7 +5598,7 @@ impl Player {
 
     pub fn entity_interaction_range(&self) -> f64 {
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
-        if self.gamemode.load() == GameMode::Creative {
+        if is_bedrock && self.gamemode.load() == GameMode::Creative {
             5.0
         } else if is_bedrock {
             let attr = self
@@ -6468,6 +6523,7 @@ impl Player {
 
         let gamemode = event.new_gamemode;
         self.gamemode.store(gamemode);
+        self.sync_creative_reach();
         // TODO: Fix this when mojang fixes it
         // This is intentional to keep the pure vanilla mojang experience
         // self.previous_gamemode.store(self.previous_gamemode.load());
@@ -9272,6 +9328,9 @@ impl EntityBase for Player {
             .unwrap_or_else(|| self.gamemode.load());
 
         self.gamemode.store(gamemode);
+        if !matches!(self.client.as_ref(), ClientPlatform::Bedrock(_)) {
+            Self::update_creative_reach(&self.living_entity, gamemode);
+        }
 
         self.previous_gamemode.store(
             nbt.get_int("previousPlayerGameType")
@@ -10788,6 +10847,92 @@ mod tests {
     }
 
     struct TransferHandler;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn creative_reach_composes_with_attributes_and_survives_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{EntityBase, ModifierOperation, Player};
+        use crate::{
+            data::VanillaData,
+            net::{ClientPlatform, GameProfile, PlayerConfig},
+        };
+        use arc_swap::ArcSwap;
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_data::attributes::Attributes;
+        use pumpkin_util::GameMode;
+
+        let directory = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: directory
+                .path()
+                .join("world")
+                .to_string_lossy()
+                .into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let server = Server::new(
+            basic,
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let make_player = |mode| {
+            Arc::new(Player::new(
+                Arc::new(ClientPlatform::simulated_player(false)),
+                GameProfile {
+                    id: Uuid::new_v4(),
+                    name: "ReachTest".into(),
+                    properties: ArcSwap::from_pointee(vec![]),
+                    profile_actions: None,
+                },
+                PlayerConfig::default(),
+                &world,
+                mode,
+            ))
+        };
+        let player = make_player(GameMode::Creative);
+        let living = &player.living_entity;
+        let block = Attributes::BLOCK_INTERACTION_RANGE;
+        let entity = Attributes::ENTITY_INTERACTION_RANGE;
+        assert_eq!(player.block_interaction_range(), 5.0);
+        assert_eq!(player.entity_interaction_range(), 5.0);
+        living.set_attribute_base(&block, 8.0);
+        assert!(living.set_named_attribute_modifier(
+            &block,
+            "test:multiplier",
+            0.5,
+            ModifierOperation::MultiplyTotal,
+            true
+        ));
+        assert_eq!(player.block_interaction_range(), 12.75);
+        assert!(player.set_gamemode(GameMode::Survival));
+        assert_eq!(player.block_interaction_range(), 12.0);
+        assert_eq!(living.get_attribute_value(&entity), 3.0);
+        assert!(player.set_gamemode(GameMode::Creative));
+        assert_eq!(living.get_attribute_value(&block), 12.75);
+        assert!(
+            living.remove_named_attribute_modifier(&block, "minecraft:creative_mode_block_range")
+        );
+        player.sync_creative_reach();
+        assert_eq!(player.block_interaction_range(), 12.75);
+
+        let mut nbt = NbtCompound::new();
+        living.write_living_nbt(&mut nbt);
+        nbt.put_int("playerGameType", GameMode::Creative as i32);
+        let restored = make_player(GameMode::Survival);
+        restored.read_nbt_non_mut(&nbt);
+        assert_eq!(restored.block_interaction_range(), 12.75);
+        assert_eq!(restored.entity_interaction_range(), 5.0);
+        assert!(restored.set_gamemode(GameMode::Survival));
+        assert_eq!(restored.block_interaction_range(), 12.0);
+        assert_eq!(restored.entity_interaction_range(), 3.0);
+        Ok(())
+    }
 
     impl EventRwHandler<PlayerTransferEvent> for TransferHandler {
         fn handle<'a>(
