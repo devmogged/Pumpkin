@@ -6,8 +6,9 @@ use crate::{
     item::{ItemBehaviour, ItemMetadata},
 };
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, Property,
+    Block, BlockDirection, BlockState, BlockStateId, Property,
     block_properties::SlabType,
+    content::{fluid_at_state, fluid_family, fluid_in_bucket},
     data_component_impl::{
         BucketEntityDataImpl, CustomNameImpl, EquipmentSlot, SulfurCubeContentImpl,
     },
@@ -306,11 +307,29 @@ fn give_player_bucket_item(player: &Player, hand: Hand, item: &'static Item) {
     player.inventory.set_stack_in_hand(hand, held_stack);
 }
 
+fn registered_source(state: BlockStateId) -> Option<&'static Item> {
+    let fluid = Fluid::from_state_id(state)?;
+    let family = fluid_family(fluid.id)?;
+    (family.source.default_state().block_state_id == state).then_some(family.bucket)
+}
+
+fn take_registered_source(world: &Arc<World>, pos: BlockPos, expected: BlockStateId) -> bool {
+    world
+        .set_block_state_if(&pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |current| {
+            current == expected
+        })
+        .is_some()
+}
+
 pub(crate) fn try_pickup_fluid_at(
     world: &Arc<World>,
     block_pos: BlockPos,
 ) -> Option<&'static Item> {
     let (block, state) = world.get_block_and_state_id(&block_pos);
+
+    if let Some(bucket) = registered_source(state) {
+        return take_registered_source(world, block_pos, state).then_some(bucket);
+    }
 
     if block == &Block::POWDER_SNOW {
         world.break_block(
@@ -351,7 +370,7 @@ fn bucket_content(item: &Item) -> &'static Fluid {
         id if id == Item::SULFUR_CUBE_BUCKET.id => &Fluid::EMPTY,
         id if id == Item::WATER_BUCKET.id => &Fluid::WATER,
         _ if get_mob_for_bucket(item).is_some() || is_custom_fish_bucket(item) => &Fluid::WATER,
-        _ => &Fluid::EMPTY,
+        _ => fluid_in_bucket(item).unwrap_or(&Fluid::EMPTY),
     }
 }
 
@@ -437,6 +456,7 @@ fn try_place_liquid(
     pos: BlockPos,
     direction: BlockDirection,
     is_sneaking: bool,
+    player: Option<&Player>,
 ) -> Option<BlockPos> {
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
         return Some(pos.offset(direction.to_offset()));
@@ -446,7 +466,8 @@ fn try_place_liquid(
     }
 
     let (block, state) = world.get_block_and_state(&pos);
-    let is_water = *bucket_content(item) == Fluid::WATER;
+    let fluid = bucket_content(item);
+    let is_water = *fluid == Fluid::WATER;
     let can_waterlog_clicked = is_water && !is_sneaking && can_waterlog(block, state);
 
     let place_pos = if can_waterlog_clicked {
@@ -463,6 +484,30 @@ fn try_place_liquid(
 
     if !can_waterlog_target && !can_replace_target {
         return None;
+    }
+    if (fluid.id >= Fluid::VANILLA_COUNT || fluid_at_state(target_state.id).is_some())
+        && target_state.is_liquid()
+        && !fluid.matches_type(Fluid::of_block_state(target_state.id))
+    {
+        return None;
+    }
+    if fluid.id >= Fluid::VANILLA_COUNT
+        && let Some(player) = player
+        && let Some(server) = world.server.upgrade()
+        && let Some(player) = world.get_player_by_uuid(player.gameprofile.id)
+    {
+        let event = crate::plugin::api::events::player::player_bucket::PlayerBucketEmptyEvent::new(
+            player,
+            place_pos,
+            item.registry_key.to_string(),
+        );
+        if server
+            .plugin_manager
+            .fire_blocking(&server, event)
+            .cancelled
+        {
+            return None;
+        }
     }
 
     if bucket_evaporates(item, world, &place_pos) {
@@ -508,6 +553,24 @@ fn try_place_liquid(
         world.set_block_state(&place_pos, state_id, BlockFlags::NOTIFY_ALL);
         world.schedule_fluid_tick(&Fluid::WATER, place_pos, 5, TickPriority::Normal);
         return Some(place_pos);
+    }
+
+    if fluid.id >= Fluid::VANILLA_COUNT {
+        if target_state.is_liquid() && !fluid.matches_type(Fluid::of_block_state(target_state.id)) {
+            return None;
+        }
+        let next = fluid.default_state().block_state_id;
+        let expected = if !target_state.is_air() && !target_state.is_liquid() {
+            world.break_block_if_state(&place_pos, target_state.id, BlockFlags::NOTIFY_ALL)?;
+            BlockStateId::AIR
+        } else {
+            target_state.id
+        };
+        return world
+            .set_block_state_if(&place_pos, next, BlockFlags::NOTIFY_ALL, |current| {
+                current == expected
+            })
+            .map(|_| place_pos);
     }
 
     if !target_state.is_air() && !target_state.is_liquid() {
@@ -606,12 +669,34 @@ pub(crate) fn dispense_filled_bucket_at(
     direction: BlockDirection,
     bucket_stack: &ItemStack,
 ) -> bool {
-    let Some(place_pos) =
-        try_place_liquid(world, bucket_stack.item, dispenser_pos, direction, false)
-    else {
+    let Some(place_pos) = try_place_liquid(
+        world,
+        bucket_stack.item,
+        dispenser_pos,
+        direction,
+        false,
+        None,
+    ) else {
         return false;
     };
     finish_empty_filled_bucket(world, bucket_stack, place_pos, None);
+    true
+}
+
+fn allow_bucket_fill(world: &World, player: &Player, pos: BlockPos, item: &Item) -> bool {
+    if let Some(server) = world.server.upgrade()
+        && let Some(player) = world.get_player_by_uuid(player.gameprofile.id)
+    {
+        let event = crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
+            player,
+            pos,
+            item.registry_key.to_string(),
+        );
+        return !server
+            .plugin_manager
+            .fire_blocking(&server, event)
+            .cancelled;
+    }
     true
 }
 
@@ -641,24 +726,23 @@ impl ItemBehaviour for EmptyBucketItem {
 
         let block_pos = hit.block_pos;
 
-        let Some(filled_item) = try_pickup_fluid_at(&world, block_pos) else {
-            return;
-        };
-
-        if let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
-        {
-            let mut event =
-                crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
-                    player_arc,
-                    block_pos,
-                    filled_item.registry_key.to_string(),
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+        let expected = world.get_block_state_id(&block_pos);
+        let filled_item = if let Some(bucket) = registered_source(expected) {
+            if !allow_bucket_fill(&world, player, block_pos, bucket)
+                || !take_registered_source(&world, block_pos, expected)
+            {
                 return;
             }
-        }
+            bucket
+        } else {
+            let Some(bucket) = try_pickup_fluid_at(&world, block_pos) else {
+                return;
+            };
+            if !allow_bucket_fill(&world, player, block_pos, bucket) {
+                return;
+            }
+            bucket
+        };
 
         world.play_sound(
             get_fill_sound(filled_item),
@@ -726,11 +810,14 @@ impl ItemBehaviour for FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
-        let Some(place_pos) = try_place_liquid(&world, item, pos, direction, is_sneaking) else {
+        let Some(place_pos) =
+            try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))
+        else {
             return;
         };
 
-        if let Some(server) = world.server.upgrade()
+        if fluid_in_bucket(item).is_none()
+            && let Some(server) = world.server.upgrade()
             && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
         {
             let event =

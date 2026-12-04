@@ -2717,6 +2717,12 @@ impl World {
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
                     let fluid = world.get_fluid(&pos);
+                    if (fluid.id >= Fluid::VANILLA_COUNT
+                        || scheduled_tick.value.id >= Fluid::VANILLA_COUNT)
+                        && !fluid.matches_type(scheduled_tick.value)
+                    {
+                        continue;
+                    }
                     if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
                         pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
                     }
@@ -7063,6 +7069,19 @@ impl World {
                 position,
                 new_block,
                 block_state_id,
+                replaced_block_state_id,
+                block_moved,
+            );
+        } else if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
+            && !is_new_block
+            && let Some((fluid, state)) = pumpkin_data::content::fluid_at_state(block_state_id)
+            && state.is_source
+        {
+            self.block_registry.on_placed_fluid(
+                self,
+                fluid,
+                block_state_id,
+                position,
                 replaced_block_state_id,
                 block_moved,
             );

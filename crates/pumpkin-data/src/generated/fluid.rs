@@ -455,10 +455,11 @@ impl Fluid {
             slope_find_distance: 4u8,
         },
     };
+    pub const VANILLA_COUNT: u16 = 5u16;
     #[doc = r" Largest `slope_find_distance` of any fluid."]
     pub const MAX_SLOPE_FIND_DISTANCE: u8 = 4u8;
     #[must_use]
-    pub fn from_registry_key(name: &str) -> Option<&'static Self> {
+    pub(super) fn vanilla_from_registry_key(name: &str) -> Option<&'static Self> {
         match name {
             "empty" => Some(&Self::EMPTY),
             "flowing_water" => Some(&Self::FLOWING_WATER),
@@ -469,7 +470,7 @@ impl Fluid {
         }
     }
     #[must_use]
-    pub const fn from_id(id: u16) -> Option<&'static Self> {
+    pub(super) const fn vanilla_from_id(id: u16) -> Option<&'static Self> {
         match id {
             0u16 => Some(&Self::EMPTY),
             1u16 => Some(&Self::FLOWING_WATER),
@@ -481,7 +482,7 @@ impl Fluid {
     }
     #[doc = r" Id of the flowing fluid of `id`'s family."]
     #[must_use]
-    pub const fn family_id(id: u16) -> u16 {
+    pub(super) const fn vanilla_family_id(id: u16) -> u16 {
         match id {
             2u16 => 1u16,
             4u16 => 3u16,
@@ -489,7 +490,7 @@ impl Fluid {
         }
     }
     #[must_use]
-    pub const fn to_flowing(&'static self) -> &'static Self {
+    pub(super) const fn vanilla_to_flowing(&'static self) -> &'static Self {
         match self.id {
             2u16 => &Self::FLOWING_WATER,
             4u16 => &Self::FLOWING_LAVA,
@@ -498,7 +499,7 @@ impl Fluid {
     }
     #[must_use]
     #[allow(clippy::match_overlapping_arm)]
-    pub const fn from_state_id(id: BlockStateId) -> Option<&'static Self> {
+    pub(super) const fn vanilla_from_state_id(id: BlockStateId) -> Option<&'static Self> {
         if !id.is_vanilla() {
             return None;
         }

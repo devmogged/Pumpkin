@@ -99,10 +99,13 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
 }
 
 /// Largest hole search reach: `getSlopeFindDistance` + 1.
-const MAX_REACH: i32 = Fluid::MAX_SLOPE_FIND_DISTANCE as i32 + 1;
-/// Grid around the start holding every node within reach.
-const GRID: i32 = 2 * MAX_REACH + 1;
-const CELLS: usize = (GRID * GRID) as usize;
+const VANILLA_REACH: i32 = Fluid::MAX_SLOPE_FIND_DISTANCE as i32 + 1;
+const REGISTERED_REACH: i32 = pumpkin_data::content::MAX_REGISTERED_SLOPE_DISTANCE as i32 + 1;
+
+const fn cells(reach: i32) -> usize {
+    let grid = 2 * reach + 1;
+    (grid * grid) as usize
+}
 
 /// BFS distance to the nearest hole, 1000 if none is within reach.
 ///
@@ -115,8 +118,38 @@ pub fn get_in_flow_down_distance_iterative<T: FlowingFluid + Sync + ?Sized>(
     initial_exclude_dir: BlockDirection,
 ) -> i32 {
     let reach = fluid_impl.get_max_flow_distance(world);
+    if reach <= VANILLA_REACH {
+        search::<VANILLA_REACH, { cells(VANILLA_REACH) }>(
+            fluid_impl,
+            world,
+            fluid,
+            start_pos,
+            initial_exclude_dir,
+            reach,
+        )
+    } else {
+        search::<REGISTERED_REACH, { cells(REGISTERED_REACH) }>(
+            fluid_impl,
+            world,
+            fluid,
+            start_pos,
+            initial_exclude_dir,
+            reach.min(REGISTERED_REACH),
+        )
+    }
+}
+
+fn search<const MAX_REACH: i32, const CELLS: usize>(
+    fluid_impl: &(impl FlowingFluid + Sync + ?Sized),
+    world: &Arc<World>,
+    fluid: &'static Fluid,
+    start_pos: BlockPos,
+    initial_exclude_dir: BlockDirection,
+    reach: i32,
+) -> i32 {
+    let grid = 2 * MAX_REACH + 1;
     let cell = |pos: BlockPos| {
-        ((pos.0.z - start_pos.0.z + MAX_REACH) * GRID + pos.0.x - start_pos.0.x + MAX_REACH)
+        ((pos.0.z - start_pos.0.z + MAX_REACH) * grid + pos.0.x - start_pos.0.x + MAX_REACH)
             as usize
     };
 

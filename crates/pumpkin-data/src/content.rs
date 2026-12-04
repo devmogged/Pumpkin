@@ -6,6 +6,9 @@ use std::{
     sync::OnceLock,
 };
 
+mod fluids;
+pub use fluids::*;
+
 use pumpkin_util::math::boundingbox::BoundingBox;
 use serde::{Deserialize, Serialize};
 
@@ -251,6 +254,7 @@ pub struct Registry {
     fire: HashMap<BlockId, BlockFire>,
     mining_materials: HashMap<u16, u16>,
     crafting_remainders: HashMap<u16, &'static Item>,
+    fluids: fluids::FluidRegistry,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -259,6 +263,8 @@ struct IdMap {
     blocks: BTreeMap<String, u16>,
     states: BTreeMap<String, u32>,
     items: BTreeMap<String, u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fluids: BTreeMap<String, u16>,
 }
 
 static CONTENT: OnceLock<Registry> = OnceLock::new();
@@ -342,6 +348,25 @@ impl Registry {
         path: &Path,
         definitions: &[BlockDefinition],
         item_definitions: &[ItemDefinition],
+        comparator_output: impl Fn(&str, usize) -> Option<u8>,
+        physics: impl Fn(&str) -> Option<BlockPhysics>,
+    ) -> io::Result<Self> {
+        Self::open_with_fluids(
+            path,
+            definitions,
+            item_definitions,
+            &[],
+            comparator_output,
+            physics,
+        )
+    }
+
+    /// Freeze native fluids together with their blocks and bucket items.
+    pub fn open_with_fluids(
+        path: &Path,
+        definitions: &[BlockDefinition],
+        item_definitions: &[ItemDefinition],
+        fluid_definitions: &[FluidDefinition],
         comparator_output: impl Fn(&str, usize) -> Option<u8>,
         physics: impl Fn(&str) -> Option<BlockPhysics>,
     ) -> io::Result<Self> {
@@ -653,6 +678,11 @@ impl Registry {
         {
             return Err(invalid("carrier replacement is itself reserved"));
         }
+        let mut fluid_ids = IdAllocator::new(&mut ids.fluids, crate::fluid::Fluid::VANILLA_COUNT)?;
+        for definition in fluid_definitions {
+            registry.add_fluid(definition, &mut fluid_ids)?;
+        }
+
         if bytes.is_some() || !definitions.is_empty() || !item_definitions.is_empty() {
             let updated = serde_json::to_vec(&ids).map_err(io::Error::other)?;
             if bytes.as_deref() != Some(updated.as_slice()) {

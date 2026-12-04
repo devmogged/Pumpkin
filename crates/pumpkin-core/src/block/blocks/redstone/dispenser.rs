@@ -338,7 +338,9 @@ impl DispenserBlock {
         } else if item.item.id == Item::BUCKET.id {
             // Empty buckets pick up the fluid in front of the dispenser
             Self::dispense_empty_bucket(ctx, dispenser, item);
-        } else if FilledBucketItem::ids().contains(&item.item.id) {
+        } else if FilledBucketItem::ids().contains(&item.item.id)
+            || pumpkin_data::content::fluid_in_bucket(item.item).is_some()
+        {
             // Filled buckets place their fluid and any stored mob in front of the dispenser
             Self::dispense_filled_bucket(ctx, dispenser, item);
         } else if item.item.id == Item::FLINT_AND_STEEL.id {

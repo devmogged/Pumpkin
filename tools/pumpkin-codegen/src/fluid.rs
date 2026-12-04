@@ -178,6 +178,7 @@ pub fn build() -> TokenStream {
     state_arms.sort_by_key(|(width, _)| *width);
     let state_arms = state_arms.into_iter().map(|(_, arm)| arm);
 
+    let vanilla_count = id_arms.len() as u16;
     quote! {
         use super::{Fluid, FluidFlow, FluidState};
         use crate::BlockStateId;
@@ -185,11 +186,13 @@ pub fn build() -> TokenStream {
         impl Fluid {
             #(#constants)*
 
+            pub const VANILLA_COUNT: u16 = #vanilla_count;
+
             /// Largest `slope_find_distance` of any fluid.
             pub const MAX_SLOPE_FIND_DISTANCE: u8 = #max_slope_find_distance;
 
             #[must_use]
-            pub fn from_registry_key(name: &str) -> Option<&'static Self> {
+            pub(super) fn vanilla_from_registry_key(name: &str) -> Option<&'static Self> {
                 match name {
                     #(#name_arms)*
                     _ => None,
@@ -197,7 +200,7 @@ pub fn build() -> TokenStream {
             }
 
             #[must_use]
-            pub const fn from_id(id: u16) -> Option<&'static Self> {
+            pub(super) const fn vanilla_from_id(id: u16) -> Option<&'static Self> {
                 match id {
                     #(#id_arms)*
                     _ => None,
@@ -206,7 +209,7 @@ pub fn build() -> TokenStream {
 
             /// Id of the flowing fluid of `id`'s family.
             #[must_use]
-            pub const fn family_id(id: u16) -> u16 {
+            pub(super) const fn vanilla_family_id(id: u16) -> u16 {
                 match id {
                     #(#family_arms)*
                     own => own,
@@ -214,7 +217,7 @@ pub fn build() -> TokenStream {
             }
 
             #[must_use]
-            pub const fn to_flowing(&'static self) -> &'static Self {
+            pub(super) const fn vanilla_to_flowing(&'static self) -> &'static Self {
                 match self.id {
                     #(#flowing_arms)*
                     _ => self,
@@ -223,7 +226,7 @@ pub fn build() -> TokenStream {
 
             #[must_use]
             #[allow(clippy::match_overlapping_arm)]
-            pub const fn from_state_id(id: BlockStateId) -> Option<&'static Self> {
+            pub(super) const fn vanilla_from_state_id(id: BlockStateId) -> Option<&'static Self> {
                 if !id.is_vanilla() {
                     return None;
                 }

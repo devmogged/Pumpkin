@@ -84,7 +84,9 @@ impl ItemRegistry {
             prepare_default();
             crate::item::items::spawn_egg::SpawnEggItem
                 .normal_use_with_hand(item, player, yaw, pitch, hand);
-        } else if crate::item::items::bucket::is_custom_fish_bucket(item) {
+        } else if crate::item::items::bucket::is_custom_fish_bucket(item)
+            || pumpkin_data::content::fluid_in_bucket(item).is_some()
+        {
             prepare_default();
             crate::item::items::bucket::FilledBucketItem
                 .normal_use_with_hand(item, player, yaw, pitch, hand);

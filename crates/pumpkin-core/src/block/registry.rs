@@ -1769,6 +1769,10 @@ impl BlockRegistry {
 
     #[must_use]
     pub fn get_pumpkin_fluid(&self, fluid_id: u16) -> Option<&Arc<dyn FluidBehaviour>> {
+        if fluid_id >= Fluid::VANILLA_COUNT {
+            return pumpkin_data::content::fluid_family(fluid_id)
+                .map(|_| &*crate::block::fluid::registered::BEHAVIOUR);
+        }
         // still fluids share their flowing behaviour
         self.fluids.get(&fluid_id).or_else(|| {
             let family = Fluid::family_id(fluid_id);

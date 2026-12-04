@@ -254,8 +254,7 @@ fn clip_fluid(
         ClipFluid::None => false,
         ClipFluid::SourceOnly => {
             state.is_waterlogged()
-                || Fluid::from_state_id(state.id)
-                    .is_some_and(|f| f.id == Fluid::WATER.id || f.id == Fluid::LAVA.id)
+                || Fluid::from_state_id(state.id).is_some_and(|fluid| fluid.is_source(state.id))
         }
         ClipFluid::Any => {
             state.is_waterlogged()

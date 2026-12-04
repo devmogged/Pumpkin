@@ -58,12 +58,57 @@ impl Eq for Fluid {}
 
 impl Fluid {
     #[must_use]
-    pub const fn same_fluid_type(a: u16, b: u16) -> bool {
-        Self::family_id(a) == Self::family_id(b)
+    pub fn from_registry_key(name: &str) -> Option<&'static Self> {
+        match name.split_once(':') {
+            Some(("minecraft", path)) => Self::vanilla_from_registry_key(path),
+            None => Self::vanilla_from_registry_key(name),
+            Some(_) => crate::content::fluid_by_name(name),
+        }
     }
 
     #[must_use]
-    pub const fn matches_type(&self, other: &Self) -> bool {
+    pub fn from_id(id: u16) -> Option<&'static Self> {
+        if id < Self::VANILLA_COUNT {
+            Self::vanilla_from_id(id)
+        } else {
+            crate::content::fluid_by_id(id)
+        }
+    }
+
+    #[must_use]
+    pub fn family_id(id: u16) -> u16 {
+        if id < Self::VANILLA_COUNT {
+            Self::vanilla_family_id(id)
+        } else {
+            crate::content::fluid_family(id).map_or(id, |family| family.flowing.id)
+        }
+    }
+
+    #[must_use]
+    pub fn to_flowing(&'static self) -> &'static Self {
+        if self.id < Self::VANILLA_COUNT {
+            self.vanilla_to_flowing()
+        } else {
+            crate::content::fluid_family(self.id).map_or(self, |family| family.flowing)
+        }
+    }
+
+    #[must_use]
+    pub fn from_state_id(id: BlockStateId) -> Option<&'static Self> {
+        if id.is_vanilla() {
+            Self::vanilla_from_state_id(id)
+        } else {
+            crate::content::fluid_at_state(id).map(|(fluid, _)| fluid)
+        }
+    }
+
+    #[must_use]
+    pub fn same_fluid_type(a: u16, b: u16) -> bool {
+        a == b || Self::family_id(a) == Self::family_id(b)
+    }
+
+    #[must_use]
+    pub fn matches_type(&self, other: &Self) -> bool {
         Self::same_fluid_type(self.id, other.id)
     }
 
@@ -96,6 +141,11 @@ impl Fluid {
     #[must_use]
     #[inline]
     pub fn fluid_state_of(id: BlockStateId) -> (&'static Self, FluidState) {
+        if !id.is_vanilla()
+            && let Some((fluid, state)) = crate::content::fluid_at_state(id)
+        {
+            return (fluid, state.clone());
+        }
         let fluid = Self::of_block_state(id);
         let state = match FlowingFluidProperties::from_state_id(id, fluid) {
             // LiquidBlock.getFluidState: falling blocks hold amount 8
@@ -125,17 +175,17 @@ impl Fluid {
 
 impl ToResourceLocation for &'static Fluid {
     fn to_resource_location(&self) -> ResourceLocation {
-        format!("minecraft:{}", self.name)
+        if self.id < Fluid::VANILLA_COUNT {
+            format!("minecraft:{}", self.name)
+        } else {
+            self.name.to_owned()
+        }
     }
 }
 
 impl FromResourceLocation for &'static Fluid {
     fn from_resource_location(resource_location: &ResourceLocation) -> Option<Self> {
-        Fluid::from_registry_key(
-            resource_location
-                .strip_prefix("minecraft:")
-                .unwrap_or(resource_location),
-        )
+        Fluid::from_registry_key(resource_location)
     }
 }
 
@@ -214,10 +264,10 @@ pub struct FlowingFluidProperties {
 /// Rows of a flowing fluid: 8 levels, falling and not.
 const ROWS: usize = 16;
 /// Falling, amount 8.
-const FALLING_ROW: usize = Level::L8 as usize;
+pub(crate) const FALLING_ROW: usize = Level::L8 as usize;
 
 impl FlowingFluidProperties {
-    // flowing fluid rows: level + 8 * falling
+    // Eight falling rows followed by eight non-falling rows.
     const fn row(self) -> usize {
         self.level as usize + 8 * self.falling as usize
     }
@@ -225,9 +275,19 @@ impl FlowingFluidProperties {
     /// `None` if `id` is no flowing state of `fluid`.
     #[must_use]
     #[inline]
-    pub const fn from_state_id(id: BlockStateId, fluid: &Fluid) -> Option<Self> {
-        // Only vanilla flowing-fluid rows are represented by this arithmetic.
+    pub fn from_state_id(id: BlockStateId, fluid: &Fluid) -> Option<Self> {
         if !id.is_vanilla() {
+            let (other, state) = crate::content::fluid_at_state(id)?;
+            return fluid.matches_type(other).then_some(Self {
+                level: Level::from_amount(i32::from(state.level))?,
+                falling: if state.falling {
+                    Falling::True
+                } else {
+                    Falling::False
+                },
+            });
+        }
+        if fluid.id >= Fluid::VANILLA_COUNT {
             return None;
         }
         // flowing rows: ids descend from row 0
@@ -238,14 +298,18 @@ impl FlowingFluidProperties {
         if fluid.states.len() != ROWS || row >= ROWS {
             return None;
         }
-        Some(Self {
+        Some(Self::from_row(row))
+    }
+
+    pub(crate) const fn from_row(row: usize) -> Self {
+        Self {
             level: Level::ALL[row % 8],
             falling: if row < 8 {
                 Falling::True
             } else {
                 Falling::False
             },
-        })
+        }
     }
 
     /// Flowing fluids only: their 16 rows cover every property.

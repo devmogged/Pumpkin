@@ -112,7 +112,15 @@ pub trait FlowingFluid: Send + Sync {
                 let new_state_id = new_state.to_state_id(fluid);
 
                 if new_state_id != current_block_state_id {
-                    world.set_block_state(block_pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                    if !write_flow_state(
+                        world,
+                        fluid,
+                        block_pos,
+                        current_block_state_id,
+                        new_state_id,
+                    ) {
+                        return;
+                    }
 
                     // Schedule next tick for this position
                     let tick_delay = self.get_flow_speed(world);
@@ -123,10 +131,12 @@ pub trait FlowingFluid: Send + Sync {
                 state_for_spreading = new_state;
             } else {
                 if !waterlogged {
-                    world.set_block_state(
+                    write_flow_state(
+                        world,
+                        fluid,
                         block_pos,
-                        Block::AIR.default_state.id,
-                        BlockFlags::NOTIFY_ALL,
+                        current_block_state_id,
+                        BlockStateId::AIR,
                     );
                 }
                 return; // Don't spread if fluid is gone
@@ -307,6 +317,16 @@ pub trait FlowingFluid: Send + Sync {
     ) {
         let state_id = new_props.to_state_id(fluid);
         let current_state_id = world.get_block_state_id(pos);
+        let mut expected = current_state_id;
+        if fluid.id >= Fluid::VANILLA_COUNT
+            && !physics::can_be_replaced(
+                current_state_id.to_state(),
+                current_state_id.to_block(),
+                fluid,
+            )
+        {
+            return;
+        }
         if let Some(current_props) = self.get_effective_props(fluid, current_state_id) {
             let current_level = i32::from(current_props.level.to_index()) + 1;
             let new_level = i32::from(new_props.level.to_index()) + 1;
@@ -326,7 +346,7 @@ pub trait FlowingFluid: Send + Sync {
                 if should_convert {
                     let source_props = self.get_source(false);
                     let source_state_id = source_props.to_state_id(fluid);
-                    world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
+                    write_flow_state(world, fluid, pos, expected, source_state_id);
 
                     // Sources don't need ticks
                     return;
@@ -344,16 +364,29 @@ pub trait FlowingFluid: Send + Sync {
             }
         } else {
             // Replace non-fluid blocks
-            let block = world.get_block(pos);
-            if block.id != Block::AIR.id {
-                world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
+            if fluid.id < Fluid::VANILLA_COUNT {
+                if world.get_block(pos).id != Block::AIR.id {
+                    world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
+                }
+            } else if !expected.to_state().is_air() {
+                if world
+                    .break_block_if_state(pos, expected, BlockFlags::NOTIFY_ALL)
+                    .is_none()
+                {
+                    return;
+                }
+                expected = BlockStateId::AIR;
             }
         }
 
         let mut event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
             *pos,
             *pos,
-            &pumpkin_data::Block::WATER,
+            if fluid.id < Fluid::VANILLA_COUNT {
+                &Block::WATER
+            } else {
+                state_id.to_block()
+            },
         );
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
@@ -362,7 +395,9 @@ pub trait FlowingFluid: Send + Sync {
             return;
         }
 
-        world.set_block_state(pos, state_id, BlockFlags::NOTIFY_ALL);
+        if !write_flow_state(world, fluid, pos, expected, state_id) {
+            return;
+        }
 
         // Check for infinite source formation after placing new fluid
         if self.can_convert_to_source(world) {
@@ -371,7 +406,7 @@ pub trait FlowingFluid: Send + Sync {
             if should_convert {
                 let source_props = self.get_source(false);
                 let source_state_id = source_props.to_state_id(fluid);
-                world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
+                write_flow_state(world, fluid, pos, state_id, source_state_id);
 
                 // Sources don't need ticks
                 return;
@@ -484,5 +519,24 @@ pub trait FlowingFluid: Send + Sync {
 
             self.spread_to(world, fluid, &side_pos, props);
         }
+    }
+}
+
+fn write_flow_state(
+    world: &Arc<World>,
+    fluid: &Fluid,
+    pos: &BlockPos,
+    expected: BlockStateId,
+    state: BlockStateId,
+) -> bool {
+    if fluid.id < Fluid::VANILLA_COUNT {
+        world.set_block_state(pos, state, BlockFlags::NOTIFY_ALL);
+        true
+    } else {
+        world
+            .set_block_state_if(pos, state, BlockFlags::NOTIFY_ALL, |current| {
+                current == expected
+            })
+            .is_some()
     }
 }

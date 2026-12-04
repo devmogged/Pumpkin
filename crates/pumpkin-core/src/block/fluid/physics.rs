@@ -12,10 +12,13 @@ pub fn can_be_replaced(block_state: &BlockState, block: &Block, fluid: &'static 
     }
 
     // Fluid Logic
+    if let Some((other, state)) = pumpkin_data::content::fluid_at_state(block_state.id) {
+        return fluid.matches_type(other) && !state.is_source;
+    }
     if let Some(other_fluid) = Fluid::from_state_id(block_state.id)
         && !fluid.matches_type(other_fluid)
     {
-        return true;
+        return other_fluid.id == Fluid::EMPTY.id || fluid.id < Fluid::VANILLA_COUNT;
     }
 
     let id = block.id;
