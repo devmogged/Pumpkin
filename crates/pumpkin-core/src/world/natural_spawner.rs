@@ -13,7 +13,7 @@ use pumpkin_data::tag::Block::MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE;
 use pumpkin_data::tag::Fluid::{MINECRAFT_LAVA, MINECRAFT_WATER};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::tag::WorldgenBiome::MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS;
-use pumpkin_data::{Block, BlockDirection, BlockState, SpawnFloorPredicate};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, SpawnFloorPredicate};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::get_section_cord;
 use pumpkin_util::math::position::BlockPos;
@@ -1397,41 +1397,69 @@ pub fn is_spawn_position_ok_at(
     entity_type: &'static EntityType,
     location: &SpawnLocation,
 ) -> bool {
-    let within_bounds = world
-        .worldborder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains_block(block_pos.0.x, block_pos.0.z);
+    let within_bounds = || {
+        world
+            .worldborder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_block(block_pos.0.x, block_pos.0.z)
+    };
 
     match location {
         SpawnLocation::InLava => {
-            within_bounds && world.get_fluid(block_pos).has_tag(&MINECRAFT_LAVA)
+            within_bounds() && world.get_fluid(block_pos).has_tag(&MINECRAFT_LAVA)
         }
         SpawnLocation::InWater => {
-            if !within_bounds {
+            if !within_bounds() {
                 return false;
             }
             let above_state = world.get_block_state(&block_pos.up());
             world.get_fluid(block_pos).has_tag(&MINECRAFT_WATER) && !above_state.is_solid_block()
         }
         SpawnLocation::OnGround => {
-            if !within_bounds {
-                return false;
-            }
-            let down = world.get_block_state(&block_pos.down());
-            let up = world.get_block_state(&block_pos.up());
-            let cur = world.get_block_state(block_pos);
-            let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
-
-            if is_valid_spawn_below {
-                is_valid_empty_spawn_block(cur, entity_type)
-                    && is_valid_empty_spawn_block(up, entity_type)
-            } else {
-                false
-            }
+            is_on_ground_spawn_position_ok_loaded(world, block_pos, entity_type)
         }
         SpawnLocation::Unrestricted => true,
     }
+}
+
+/// Vanilla ON_GROUND placement, using only loaded block states. This is not
+/// an entity collision, light, difficulty or natural-spawn rule check.
+#[must_use]
+pub fn is_on_ground_spawn_position_ok_loaded(
+    world: &World,
+    pos: &BlockPos,
+    entity_type: &'static EntityType,
+) -> bool {
+    if !world.is_in_build_limit(*pos)
+        || !world
+            .worldborder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(f64::from(pos.0.x), f64::from(pos.0.z))
+    {
+        return false;
+    }
+    let Some(floor) = world.get_block_state_if_loaded(&pos.down()) else {
+        return false;
+    };
+    if !is_valid_spawn_floor(floor, entity_type) {
+        return false;
+    }
+    let Some(current) = world.get_block_state_if_loaded(pos) else {
+        return false;
+    };
+    if !is_valid_empty_spawn_block(current, entity_type) {
+        return false;
+    }
+    // Vanilla reads void air above the build ceiling, but missing in-range
+    // terrain must never be substituted with air.
+    if pos.0.y == world.get_top_y() {
+        return true;
+    }
+    world
+        .get_block_state_if_loaded(&pos.up())
+        .is_some_and(|above| is_valid_empty_spawn_block(above, entity_type))
 }
 
 #[must_use]
@@ -1497,13 +1525,86 @@ pub fn is_valid_empty_spawn_block(
     if state.is_full_cube() {
         return false;
     }
-    if state.is_liquid() {
+    let block = Block::from_state_id(state.id);
+    if is_signal_source(block.id)
+        || state.is_liquid()
+        || (!state.id.is_vanilla()
+            && !pumpkin_data::fluid::Fluid::fluid_state_of(state.id)
+                .1
+                .is_empty)
+    {
         return false;
     }
-    if Block::from_state_id(state.id).has_tag(&MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE) {
+    if block.has_tag(&MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE) {
         return false;
     }
     !is_block_dangerous(entity_type, state)
+}
+
+/// Java's block-class isSignalSource overrides. Every state of these vanilla
+/// block types returns true in 26.3; connection direction and power level are
+/// irrelevant. The block-state extractor does not currently export this flag.
+const fn is_signal_source(id: BlockId) -> bool {
+    matches!(
+        id,
+        BlockId::DETECTOR_RAIL
+            | BlockId::REDSTONE_WIRE
+            | BlockId::LEVER
+            | BlockId::STONE_PRESSURE_PLATE
+            | BlockId::OAK_PRESSURE_PLATE
+            | BlockId::SPRUCE_PRESSURE_PLATE
+            | BlockId::BIRCH_PRESSURE_PLATE
+            | BlockId::JUNGLE_PRESSURE_PLATE
+            | BlockId::ACACIA_PRESSURE_PLATE
+            | BlockId::CHERRY_PRESSURE_PLATE
+            | BlockId::DARK_OAK_PRESSURE_PLATE
+            | BlockId::PALE_OAK_PRESSURE_PLATE
+            | BlockId::MANGROVE_PRESSURE_PLATE
+            | BlockId::POPLAR_PRESSURE_PLATE
+            | BlockId::BAMBOO_PRESSURE_PLATE
+            | BlockId::REDSTONE_TORCH
+            | BlockId::REDSTONE_WALL_TORCH
+            | BlockId::STONE_BUTTON
+            | BlockId::JUKEBOX
+            | BlockId::REPEATER
+            | BlockId::TRIPWIRE_HOOK
+            | BlockId::OAK_BUTTON
+            | BlockId::SPRUCE_BUTTON
+            | BlockId::BIRCH_BUTTON
+            | BlockId::JUNGLE_BUTTON
+            | BlockId::ACACIA_BUTTON
+            | BlockId::CHERRY_BUTTON
+            | BlockId::DARK_OAK_BUTTON
+            | BlockId::PALE_OAK_BUTTON
+            | BlockId::MANGROVE_BUTTON
+            | BlockId::POPLAR_BUTTON
+            | BlockId::BAMBOO_BUTTON
+            | BlockId::TRAPPED_CHEST
+            | BlockId::LIGHT_WEIGHTED_PRESSURE_PLATE
+            | BlockId::HEAVY_WEIGHTED_PRESSURE_PLATE
+            | BlockId::COMPARATOR
+            | BlockId::DAYLIGHT_DETECTOR
+            | BlockId::REDSTONE_BLOCK
+            | BlockId::OBSERVER
+            | BlockId::LECTERN
+            | BlockId::CRIMSON_PRESSURE_PLATE
+            | BlockId::WARPED_PRESSURE_PLATE
+            | BlockId::CRIMSON_BUTTON
+            | BlockId::WARPED_BUTTON
+            | BlockId::TARGET
+            | BlockId::POLISHED_BLACKSTONE_PRESSURE_PLATE
+            | BlockId::POLISHED_BLACKSTONE_BUTTON
+            | BlockId::SCULK_SENSOR
+            | BlockId::CALIBRATED_SCULK_SENSOR
+            | BlockId::LIGHTNING_ROD
+            | BlockId::EXPOSED_LIGHTNING_ROD
+            | BlockId::WEATHERED_LIGHTNING_ROD
+            | BlockId::OXIDIZED_LIGHTNING_ROD
+            | BlockId::WAXED_LIGHTNING_ROD
+            | BlockId::WAXED_EXPOSED_LIGHTNING_ROD
+            | BlockId::WAXED_WEATHERED_LIGHTNING_ROD
+            | BlockId::WAXED_OXIDIZED_LIGHTNING_ROD
+    )
 }
 
 #[must_use]
@@ -1530,7 +1631,7 @@ fn is_block_dangerous(entity_type: &'static EntityType, state: &'static BlockSta
     if block.has_tag(entity_type.immune_to) {
         return false;
     }
-    if !entity_type.fire_immune && is_burning_block(block) {
+    if !entity_type.fire_immune && is_burning_block(block, state) {
         return true;
     }
     block.id == Block::WITHER_ROSE.id
@@ -1539,13 +1640,14 @@ fn is_block_dangerous(entity_type: &'static EntityType, state: &'static BlockSta
         || block.id == Block::POWDER_SNOW.id
 }
 
-fn is_burning_block(block: &Block) -> bool {
+fn is_burning_block(block: &Block, state: &BlockState) -> bool {
     block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_FIRE)
         || block.id == Block::LAVA.id
         || block.id == Block::MAGMA_BLOCK.id
         || block.id == Block::LAVA_CAULDRON.id
-        || block.id == Block::CAMPFIRE.id
-        || block.id == Block::SOUL_CAMPFIRE.id
+        || (block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_CAMPFIRES)
+            && block.get_property(state.id, pumpkin_data::PropertyKey::Lit)
+                == Some(pumpkin_data::Property::Lit(true)))
 }
 
 #[cfg(test)]
@@ -1623,6 +1725,93 @@ mod tests {
                 block.name
             );
         }
+    }
+
+    #[tokio::test]
+    async fn loaded_on_ground_placement_matches_vanilla_predicates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world;
+        use pumpkin_data::Property;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), chunk.clone());
+        let pos = BlockPos::new(1, 64, 1);
+        let query = |kind| is_on_ground_spawn_position_ok_loaded(&world, &pos, kind);
+        let air = Block::AIR.default_state.id;
+        let stone = Block::STONE.default_state.id;
+        chunk.set_block_absolute_y(1, 63, 1, stone);
+        assert!(query(&EntityType::ZOMBIE));
+        for floor in [
+            &Block::GLASS,
+            &Block::BEDROCK,
+            &Block::OAK_LEAVES,
+            &Block::MAGMA_BLOCK,
+        ] {
+            chunk.set_block_absolute_y(1, 63, 1, floor.default_state.id);
+            assert!(!query(&EntityType::ZOMBIE), "{}", floor.name);
+        }
+        assert!(query(&EntityType::BLAZE));
+        chunk.set_block_absolute_y(1, 63, 1, Block::OAK_LEAVES.default_state.id);
+        assert!(query(&EntityType::OCELOT));
+        chunk.set_block_absolute_y(1, 63, 1, stone);
+
+        let wet_slab = Block::OAK_SLAB
+            .with_property(
+                Block::OAK_SLAB.default_state.id,
+                Property::Waterlogged(true),
+            )
+            .ok_or("missing slab waterlogged state")?;
+        for invalid in [
+            stone,
+            Block::WATER.default_state.id,
+            wet_slab,
+            Block::RAIL.default_state.id,
+            Block::LEVER.default_state.id,
+            Block::CACTUS.default_state.id,
+            Block::CAMPFIRE.default_state.id,
+        ] {
+            for y in [64, 65] {
+                chunk.set_block_absolute_y(1, y, 1, invalid);
+                assert!(!query(&EntityType::ZOMBIE), "{invalid:?} at {y}");
+                chunk.set_block_absolute_y(1, y, 1, air);
+            }
+        }
+        let unlit = Block::CAMPFIRE
+            .with_property(Block::CAMPFIRE.default_state.id, Property::Lit(false))
+            .ok_or("missing unlit campfire state")?;
+        chunk.set_block_absolute_y(1, 64, 1, unlit);
+        assert!(query(&EntityType::ZOMBIE));
+        chunk.set_block_absolute_y(1, 64, 1, air);
+        assert!(!is_on_ground_spawn_position_ok_loaded(
+            &world,
+            &BlockPos::new(16, 64, 1),
+            &EntityType::ZOMBIE,
+        ));
+        assert!(!world.level.is_chunk_loaded(&Vector2::new(1, 0)));
+        {
+            let mut border = world
+                .worldborder
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            border.center_x = 0.0;
+            border.center_z = 0.0;
+            border.new_diameter = 3.0;
+        }
+        // Java tests the integer position, not the block's far corner.
+        assert!(query(&EntityType::ZOMBIE));
+        world
+            .worldborder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .new_diameter = 2.0;
+        assert!(!query(&EntityType::ZOMBIE));
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[test]
