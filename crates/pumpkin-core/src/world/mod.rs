@@ -1125,11 +1125,7 @@ impl World {
             return false;
         }
         let mut saved = block_entity_nbt(entity.as_ref());
-        if let Some(custom) = self.custom_block_entity_data.get(&pos)
-            && !custom.is_empty()
-        {
-            saved.put_compound("PumpkinCustomData", custom.clone());
-        }
+        self.copy_block_entity_metadata(&pos, &mut saved);
         pending.insert(pos, saved);
         chunk.mark_dirty(true);
         true
@@ -8777,11 +8773,7 @@ impl World {
                             }
                             let (mut saved, prepared) =
                                 content.compare_data_with(expected, replacement, &prepare)?;
-                            if let Some(custom) = self.custom_block_entity_data.get(pos)
-                                && !custom.is_empty()
-                            {
-                                saved.put_compound("PumpkinCustomData", custom.clone());
-                            }
+                            self.copy_block_entity_metadata(pos, &mut saved);
                             pending.insert(*pos, saved);
                             chunk.mark_dirty(true);
                             Some(prepared)
@@ -8881,12 +8873,14 @@ impl World {
                 if let Some(next) = &next {
                     entities.insert(*pos, next.clone());
                 }
+                self.clear_block_entity_metadata(pos);
                 if let Some(saved) = replacement {
-                    pending.insert(*pos, saved.clone());
+                    let mut saved = saved.clone();
+                    self.copy_block_entity_metadata(pos, &mut saved);
+                    pending.insert(*pos, saved);
                 } else {
                     pending.remove(pos);
                 }
-                self.clear_block_entity_metadata(pos);
                 chunk.mark_dirty(true);
                 true
             })
@@ -8971,8 +8965,10 @@ impl World {
                     return false;
                 }
                 entities.insert(*pos, next.clone());
-                pending.insert(*pos, saved.clone());
                 self.clear_block_entity_metadata(pos);
+                let mut saved = saved.clone();
+                self.copy_block_entity_metadata(pos, &mut saved);
+                pending.insert(*pos, saved);
                 chunk.mark_dirty(true);
                 true
             })
@@ -9253,11 +9249,7 @@ impl World {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut saved = nbt.clone();
-                if let Some(custom) = self.custom_block_entity_data.get(&block_pos)
-                    && !custom.is_empty()
-                {
-                    saved.put_compound("PumpkinCustomData", custom.clone());
-                }
+                self.copy_block_entity_metadata(&block_pos, &mut saved);
                 pending.insert(block_pos, saved);
                 chunk.mark_dirty(true);
             })
