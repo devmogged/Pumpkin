@@ -126,9 +126,9 @@ fn is_disallowed_in_peaceful(entity_type: &EntityType, world: &World) -> bool {
 /// operator may set. None of them has a spawn egg today, but a datapack-authored loot table
 /// can still hand out an item with this component, so the gate is checked here too.
 fn only_op_can_set_nbt(entity_type: &EntityType) -> bool {
-    std::ptr::eq(entity_type, &EntityType::FALLING_BLOCK)
-        || std::ptr::eq(entity_type, &EntityType::COMMAND_BLOCK_MINECART)
-        || std::ptr::eq(entity_type, &EntityType::SPAWNER_MINECART)
+    entity_type.id == EntityType::FALLING_BLOCK.id
+        || entity_type.id == EntityType::COMMAND_BLOCK_MINECART.id
+        || entity_type.id == EntityType::SPAWNER_MINECART.id
 }
 
 /// Permission node for op-only `entity_data`, so permission plugins can grant or deny it.
@@ -373,6 +373,14 @@ pub fn spawn_egg_at(stack: &ItemStack, world: &Arc<World>, block: BlockPos) -> b
 #[cfg(test)]
 mod runtime_egg_tests {
     use super::*;
+
+    #[test]
+    fn op_only_entity_types_are_matched_by_stable_id() {
+        assert!(only_op_can_set_nbt(&EntityType::FALLING_BLOCK));
+        assert!(only_op_can_set_nbt(&EntityType::COMMAND_BLOCK_MINECART));
+        assert!(only_op_can_set_nbt(&EntityType::SPAWNER_MINECART));
+        assert!(!only_op_can_set_nbt(&EntityType::PIG));
+    }
 
     #[test]
     fn runtime_egg_resolution_requires_an_egg_and_preserves_its_override() {
