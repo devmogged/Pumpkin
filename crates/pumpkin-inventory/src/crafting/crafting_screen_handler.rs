@@ -20,6 +20,7 @@ use std::any::Any;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::recipe_index::{GridSnapshot, MatchedVanilla, VANILLA_CRAFTING_INDEX};
 use super::recipe_provider::{GenericRecipe, RecipeProvider};
 use super::recipes::{RecipeFinderScreenHandler, RecipeInputInventory};
 use crate::crafting::crafting_inventory::CraftingInventory;
@@ -39,9 +40,7 @@ use pumpkin_data::data_component_impl::{
 use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::recipes::{
-    CraftingRecipeTypes, RECIPES_CRAFTING, RecipeResultStruct, SpecialCraftingRecipe,
-};
+use pumpkin_data::recipes::{CraftingRecipeTypes, RecipeResultStruct, SpecialCraftingRecipe};
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag;
@@ -1007,42 +1006,32 @@ pub fn match_crafting_recipe(
     inventory: &dyn RecipeInputInventory,
     provider: Option<&dyn RecipeProvider>,
 ) -> Option<RecipeResult> {
-    let mut count: usize = 0;
-    let inventory_width = inventory.get_width();
-    let mut top_x = 9;
-    let mut top_y = 9;
-    let mut bottom_x = 0;
-    let mut bottom_y = 0;
-    for i in 0..inventory.size() {
-        let x = i % inventory_width;
-        let y = i / inventory_width;
-        let slot = inventory.get_stack(i);
-        if !slot.is_empty() {
-            top_x = top_x.min(x);
-            top_y = top_y.min(y);
-            bottom_x = bottom_x.max(x);
-            bottom_y = bottom_y.max(y);
-            count += 1;
-        }
-    }
-    if count == 0 {
+    let grid = GridSnapshot::capture(inventory);
+    if grid.count == 0 {
         return None;
     }
-    let input_width = bottom_x + 1 - top_x;
-    let input_height = bottom_y + 1 - top_y;
 
-    for recipe in RECIPES_CRAFTING {
-        if let Some(result) = recipe_matches(
+    let mut delegated_result: Option<RecipeResult> = None;
+    if let Some(matched) = VANILLA_CRAFTING_INDEX.match_vanilla(&grid, |recipe| {
+        delegated_result = recipe_matches(
             GenericRecipe::Vanilla(recipe),
-            input_height,
-            input_width,
-            top_x,
-            top_y,
-            count,
+            grid.input_height,
+            grid.input_width,
+            grid.top_x,
+            grid.top_y,
+            grid.count,
             inventory,
-        ) {
-            return Some(result);
-        }
+        );
+        delegated_result.is_some()
+    }) {
+        return match matched {
+            MatchedVanilla::Simple(result) => Some(RecipeResult::simple(
+                result.id.to_string(),
+                result.count,
+                result.components,
+            )),
+            MatchedVanilla::Delegate => delegated_result,
+        };
     }
 
     if let Some(provider) = provider {
@@ -1051,11 +1040,11 @@ pub fn match_crafting_recipe(
             if let DynamicRecipe::Crafting(crafting) = recipe
                 && let Some(result) = recipe_matches(
                     GenericRecipe::Dynamic(crafting),
-                    input_height,
-                    input_width,
-                    top_x,
-                    top_y,
-                    count,
+                    grid.input_height,
+                    grid.input_width,
+                    grid.top_x,
+                    grid.top_y,
+                    grid.count,
                     inventory,
                 )
             {
@@ -1866,5 +1855,160 @@ mod tests {
         assert_eq!(grid, 64);
         assert_eq!(source, 63);
         assert_eq!(grid + source, 63 + 64);
+    }
+
+    fn linear_match_vanilla(inventory: &dyn RecipeInputInventory) -> Option<RecipeResult> {
+        let width = inventory.get_width();
+        if width == 0 {
+            return None;
+        }
+        let mut count = 0usize;
+        let mut top_x = usize::MAX;
+        let mut top_y = usize::MAX;
+        let mut bottom_x = 0usize;
+        let mut bottom_y = 0usize;
+        for i in 0..inventory.size() {
+            let stack = inventory.get_stack(i);
+            if !stack.is_empty() {
+                let x = i % width;
+                let y = i / width;
+                top_x = top_x.min(x);
+                top_y = top_y.min(y);
+                bottom_x = bottom_x.max(x);
+                bottom_y = bottom_y.max(y);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let input_width = bottom_x + 1 - top_x;
+        let input_height = bottom_y + 1 - top_y;
+        pumpkin_data::recipes::RECIPES_CRAFTING
+            .iter()
+            .find_map(|recipe| {
+                recipe_matches(
+                    GenericRecipe::Vanilla(recipe),
+                    input_height,
+                    input_width,
+                    top_x,
+                    top_y,
+                    count,
+                    inventory,
+                )
+            })
+    }
+
+    fn sample_item_for_ingredient(
+        ing: &pumpkin_data::recipes::RecipeIngredientTypes,
+    ) -> Option<&'static Item> {
+        match ing {
+            pumpkin_data::recipes::RecipeIngredientTypes::Simple(k) => k
+                .strip_prefix("minecraft:")
+                .and_then(Item::from_registry_key),
+            pumpkin_data::recipes::RecipeIngredientTypes::OneOf(keys) => {
+                keys.first().and_then(|k| {
+                    k.strip_prefix("minecraft:")
+                        .and_then(Item::from_registry_key)
+                })
+            }
+            pumpkin_data::recipes::RecipeIngredientTypes::Tagged(raw_tag) => {
+                let stripped = raw_tag.strip_prefix('#').unwrap_or(raw_tag);
+                let ids = tag::get_tag_ids(tag::RegistryKey::Item, stripped).or_else(|| {
+                    stripped
+                        .strip_prefix("minecraft:")
+                        .and_then(|s| tag::get_tag_ids(tag::RegistryKey::Item, s))
+                })?;
+                ids.first().and_then(|&id| Item::from_id(id))
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_crafting_matches_linear_scan_across_all_vanilla_recipes() {
+        let assert_parity = |grid: &CraftingInventory| {
+            let expected = linear_match_vanilla(grid).map(|r| (r.item_id, r.count));
+            let actual = match_crafting_recipe(grid, None).map(|r| (r.item_id, r.count));
+            assert_eq!(actual, expected);
+        };
+
+        // Empty, zero-width, non-square (>9 slots), and non-matching grids
+        let empty = CraftingInventory::new(3, 3);
+        assert_parity(&empty);
+
+        let zero_width = CraftingInventory::new(0, 3);
+        assert_parity(&zero_width);
+
+        let large_shaped = CraftingInventory::new(4, 3);
+        large_shaped.set_stack(1, ItemStack::new(1, &Item::DIAMOND));
+        large_shaped.set_stack(2, ItemStack::new(1, &Item::DIAMOND));
+        large_shaped.set_stack(3, ItemStack::new(1, &Item::DIAMOND));
+        large_shaped.set_stack(6, ItemStack::new(1, &Item::STICK));
+        large_shaped.set_stack(10, ItemStack::new(1, &Item::STICK));
+        assert_parity(&large_shaped);
+
+        let large_shapeless = CraftingInventory::new(4, 3);
+        large_shapeless.set_stack(11, ItemStack::new(1, &Item::OAK_LOG));
+        assert_parity(&large_shapeless);
+
+        let junk = CraftingInventory::new(3, 3);
+        junk.set_stack(0, ItemStack::new(1, &Item::BEDROCK));
+        junk.set_stack(4, ItemStack::new(1, &Item::COMMAND_BLOCK));
+        junk.set_stack(8, ItemStack::new(1, &Item::BARRIER));
+        assert_parity(&junk);
+
+        let mut tested = 0usize;
+        for recipe in pumpkin_data::recipes::RECIPES_CRAFTING {
+            match recipe {
+                CraftingRecipeTypes::CraftingShaped { key, pattern, .. } => {
+                    let normal = CraftingInventory::new(3, 3);
+                    let mirrored = CraftingInventory::new(3, 3);
+                    let width = pattern.first().copied().map_or(0, str::len);
+                    let mut ok = true;
+                    for (y, row) in pattern.iter().enumerate() {
+                        for (x, ch) in row.chars().enumerate() {
+                            if ch == ' ' {
+                                continue;
+                            }
+                            let Some(item) = key
+                                .iter()
+                                .find_map(|(k, v)| (*k == ch).then_some(v))
+                                .and_then(sample_item_for_ingredient)
+                            else {
+                                ok = false;
+                                break;
+                            };
+                            normal.set_stack(y * 3 + x, ItemStack::new(1, item));
+                            mirrored.set_stack(y * 3 + (width - 1 - x), ItemStack::new(1, item));
+                        }
+                    }
+                    if ok {
+                        assert_parity(&normal);
+                        assert_parity(&mirrored);
+                        tested += 1;
+                    }
+                }
+                CraftingRecipeTypes::CraftingShapeless { ingredients, .. } => {
+                    let inv = CraftingInventory::new(3, 3);
+                    let mut ok = true;
+                    for (idx, ing) in ingredients.iter().enumerate() {
+                        let Some(item) = sample_item_for_ingredient(ing) else {
+                            ok = false;
+                            break;
+                        };
+                        inv.set_stack(8 - idx, ItemStack::new(1, item));
+                    }
+                    if ok {
+                        assert_parity(&inv);
+                        tested += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            tested > 1000,
+            "expected >1000 vanilla recipes tested, got {tested}"
+        );
     }
 }
