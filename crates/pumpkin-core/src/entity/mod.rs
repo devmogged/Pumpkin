@@ -260,13 +260,10 @@ impl dyn EntityBase + '_ {
 
     #[must_use]
     pub fn do_teams_allow_damage(&self, other: &dyn EntityBase) -> bool {
-        let Some(team) = self.get_team_name() else {
+        let Some((team, friendly_fire)) = self.get_team_friendly_fire() else {
             return true;
         };
-        other.get_team_name().as_ref() != Some(&team)
-            || self
-                .get_team()
-                .is_some_and(|team| team.is_allow_friendly_fire())
+        friendly_fire || other.get_team_name().as_deref() != Some(team.as_str())
     }
 }
 
@@ -661,9 +658,13 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+        let mut uuid_buf = uuid::Uuid::encode_buffer();
+        let name = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        scoreboard.get_entity_team(name).cloned()
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -681,9 +682,57 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .map(|team| team.name.clone())
+        let mut uuid_buf = uuid::Uuid::encode_buffer();
+        let name = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        scoreboard.get_entity_team_name(name).map(ToOwned::to_owned)
+    }
+
+    /// Lightweight team collision info (name + collision rule) without cloning `Team::players`.
+    fn get_team_collision(&self) -> Option<crate::world::scoreboard::TeamCollisionInfo> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_collision();
+        }
+        let world = self.get_entity().world.load();
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        let mut uuid_buf = uuid::Uuid::encode_buffer();
+        let name = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        scoreboard.get_entity_team_collision(name)
+    }
+
+    /// Team name and friendly-fire flag without cloning `Team::players`.
+    fn get_team_friendly_fire(&self) -> Option<(String, bool)> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_friendly_fire();
+        }
+        let world = self.get_entity().world.load();
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        let mut uuid_buf = uuid::Uuid::encode_buffer();
+        let name = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        scoreboard.get_entity_team_friendly_fire(name)
     }
 
     fn considers_entity_as_ally(&self, other: &dyn EntityBase) -> bool {

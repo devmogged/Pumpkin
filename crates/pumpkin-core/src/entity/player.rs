@@ -5347,9 +5347,9 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
             && !sb.get_teams().is_empty()
-            && let Some(team) = sb.get_entity_team(&self.gameprofile.name)
+            && let Some(name) = sb.get_entity_team_name(&self.gameprofile.name)
         {
-            return Some(team.name.clone());
+            return Some(name.to_owned());
         }
         drop(guard);
         let world = self.world();
@@ -5360,8 +5360,54 @@ impl Player {
         if sb.get_teams().is_empty() {
             return None;
         }
-        sb.get_entity_team(&self.gameprofile.name)
-            .map(|team| team.name.clone())
+        sb.get_entity_team_name(&self.gameprofile.name)
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn get_team_collision(&self) -> Option<crate::world::scoreboard::TeamCollisionInfo> {
+        let guard = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
+            && !sb.get_teams().is_empty()
+            && let Some(info) = sb.get_entity_team_collision(&self.gameprofile.name)
+        {
+            return Some(info);
+        }
+        drop(guard);
+        let world = self.world();
+        let sb = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sb.get_teams().is_empty() {
+            return None;
+        }
+        sb.get_entity_team_collision(&self.gameprofile.name)
+    }
+
+    pub fn get_team_friendly_fire(&self) -> Option<(String, bool)> {
+        let guard = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
+            && !sb.get_teams().is_empty()
+            && let Some(info) = sb.get_entity_team_friendly_fire(&self.gameprofile.name)
+        {
+            return Some(info);
+        }
+        drop(guard);
+        let world = self.world();
+        let sb = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sb.get_teams().is_empty() {
+            return None;
+        }
+        sb.get_entity_team_friendly_fire(&self.gameprofile.name)
     }
 
     pub fn set_compass_target(&self, pos: pumpkin_util::math::position::BlockPos) {

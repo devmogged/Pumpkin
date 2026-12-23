@@ -140,6 +140,8 @@ pub struct Scoreboard {
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
     teams: FxHashMap<String, Team>,
+    /// Reverse index mapping entity/player scoreboard name -> `(team_name, index_in_team_players)`.
+    entity_to_team: FxHashMap<String, (String, usize)>,
 }
 
 impl Scoreboard {
@@ -217,15 +219,85 @@ impl Scoreboard {
         self.teams.get(name)
     }
 
+    /// Returns a mutable reference to the team.
+    ///
+    /// Callers must mutate team membership through [`Scoreboard::add_player_to_team`],
+    /// [`Scoreboard::remove_player_from_team`], [`Scoreboard::clear_team_players`], or
+    /// [`Scoreboard::update_team`] so the entity-to-team index stays in sync.
     pub fn get_team_mut(&mut self, name: &str) -> Option<&mut Team> {
         self.teams.get_mut(name)
     }
 
     #[must_use]
     pub fn get_entity_team(&self, entity_name: &str) -> Option<&Team> {
+        let (team_name, _) = self.entity_to_team.get(entity_name)?;
+        self.teams.get(team_name)
+    }
+
+    #[must_use]
+    pub fn get_entity_team_name(&self, entity_name: &str) -> Option<&str> {
+        let (team_name, _) = self.entity_to_team.get(entity_name)?;
         self.teams
-            .values()
-            .find(|team| team.players.iter().any(|p| p == entity_name))
+            .contains_key(team_name)
+            .then_some(team_name.as_str())
+    }
+
+    #[must_use]
+    pub fn get_entity_team_collision(&self, entity_name: &str) -> Option<TeamCollisionInfo> {
+        let team = self.get_entity_team(entity_name)?;
+        Some(TeamCollisionInfo {
+            name: team.name.clone(),
+            collision_rule: team.collision_rule,
+        })
+    }
+
+    #[must_use]
+    pub fn get_entity_team_friendly_fire(&self, entity_name: &str) -> Option<(String, bool)> {
+        let team = self.get_entity_team(entity_name)?;
+        Some((team.name.clone(), team.is_allow_friendly_fire()))
+    }
+
+    fn swap_remove_player_entry(
+        team: &mut Team,
+        entity_to_team: &mut FxHashMap<String, (String, usize)>,
+        idx: usize,
+    ) {
+        if idx >= team.players.len() {
+            return;
+        }
+        team.players.swap_remove(idx);
+        if let Some(moved_player) = team.players.get(idx)
+            && let Some((moved_team, moved_idx)) = entity_to_team.get_mut(moved_player)
+            && moved_team == &team.name
+        {
+            *moved_idx = idx;
+        }
+    }
+
+    fn index_team_players(&mut self, team: &mut Team) {
+        let mut seen = FxHashSet::default();
+        team.players.retain(|player| seen.insert(player.clone()));
+        for (idx, player) in team.players.iter().enumerate() {
+            if let Some((prev_team_name, prev_idx)) = self.entity_to_team.remove(player)
+                && let Some(prev_team) = self.teams.get_mut(&prev_team_name)
+            {
+                Self::swap_remove_player_entry(prev_team, &mut self.entity_to_team, prev_idx);
+            }
+            self.entity_to_team
+                .insert(player.clone(), (team.name.clone(), idx));
+        }
+    }
+
+    fn unindex_team_players(&mut self, team_name: &str, players: &[String]) {
+        for player in players {
+            if self
+                .entity_to_team
+                .get(player)
+                .is_some_and(|(mapped, _)| mapped == team_name)
+            {
+                self.entity_to_team.remove(player);
+            }
+        }
     }
 
     pub fn add_objective(
@@ -527,10 +599,14 @@ impl Scoreboard {
         }
     }
 
-    pub fn add_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
+    pub fn add_team(&mut self, target: &impl ScoreboardTarget, mut team: Team) {
         if self.teams.contains_key(&team.name) {
             warn!("Tried to create Team which already exists, {}", team.name);
             return;
+        }
+
+        if !team.players.is_empty() {
+            self.index_team_players(&mut team);
         }
 
         let parameters = TeamParameters {
@@ -557,10 +633,15 @@ impl Scoreboard {
         self.add_team(target, team);
     }
 
-    pub fn update_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
-        if !self.teams.contains_key(&team.name) {
+    pub fn update_team(&mut self, target: &impl ScoreboardTarget, mut team: Team) {
+        let Some(old_team) = self.teams.remove(&team.name) else {
             warn!("Tried to update Team which does not exist, {}", team.name);
             return;
+        };
+
+        self.unindex_team_players(&old_team.name, &old_team.players);
+        if !team.players.is_empty() {
+            self.index_team_players(&mut team);
         }
 
         let parameters = TeamParameters {
@@ -584,10 +665,12 @@ impl Scoreboard {
     }
 
     pub fn remove_team(&mut self, target: &impl ScoreboardTarget, name: &str) {
-        if !self.teams.contains_key(name) {
+        let Some(removed) = self.teams.remove(name) else {
             warn!("Tried to remove Team which does not exist, {}", name);
             return;
-        }
+        };
+
+        self.unindex_team_players(name, &removed.players);
 
         target.send_je(&CSetPlayerTeam {
             team_name: name.to_string(),
@@ -595,8 +678,6 @@ impl Scoreboard {
             parameters: None,
             players: Box::new([]),
         });
-
-        self.teams.remove(name);
     }
 
     pub fn add_player_to_team(
@@ -614,12 +695,15 @@ impl Scoreboard {
         }
 
         // Vanilla removes the current membership before adding, even for a same-team join.
-        if let Some(previous_team) = self.get_entity_team(&player).map(|team| team.name.clone()) {
+        if let Some((previous_team, _)) = self.entity_to_team.get(&player).cloned() {
             self.remove_player_from_team(target, &previous_team, &player);
         }
 
         if let Some(team) = self.teams.get_mut(team_name) {
+            let idx = team.players.len();
             team.players.push(player.clone());
+            self.entity_to_team
+                .insert(player.clone(), (team_name.to_string(), idx));
             target.send_je(&CSetPlayerTeam {
                 team_name: team_name.to_string(),
                 method: TeamMethod::AddPlayers,
@@ -635,17 +719,23 @@ impl Scoreboard {
         team_name: &str,
         player: &str,
     ) {
-        let Some(team) = self.teams.get_mut(team_name) else {
+        if !self.teams.contains_key(team_name) {
             warn!(
                 "Tried to remove player from Team which does not exist, {}",
                 team_name
             );
             return;
-        };
+        }
 
-        if !team.players.contains(&player.to_string()) {
+        let Some((mapped_team, idx)) = self.entity_to_team.get(player) else {
+            return;
+        };
+        if mapped_team != team_name {
             return;
         }
+        let idx = *idx;
+
+        self.entity_to_team.remove(player);
 
         target.send_je(&CSetPlayerTeam {
             team_name: team_name.to_string(),
@@ -654,7 +744,9 @@ impl Scoreboard {
             players: vec![player.to_string()].into(),
         });
 
-        team.players.retain(|p| p != player);
+        if let Some(team) = self.teams.get_mut(team_name) {
+            Self::swap_remove_player_entry(team, &mut self.entity_to_team, idx);
+        }
     }
 
     pub fn clear_team_players(&mut self, target: &impl ScoreboardTarget, team_name: &str) {
@@ -670,15 +762,14 @@ impl Scoreboard {
             return;
         }
 
-        let players_to_remove = team.players.clone();
+        let players_to_remove = std::mem::take(&mut team.players);
+        self.unindex_team_players(team_name, &players_to_remove);
         target.send_je(&CSetPlayerTeam {
             team_name: team_name.to_string(),
             method: TeamMethod::RemovePlayers,
             parameters: None,
             players: players_to_remove.into(),
         });
-
-        team.players.clear();
     }
 
     pub(crate) fn remove_from_java_player(&self, player: &Player) {
@@ -877,6 +968,13 @@ impl CollisionRule {
             Self::PushOwnTeam => "pushOwnTeam",
         }
     }
+}
+
+/// Lightweight team fields needed by entity collision checks without cloning `Team::players`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamCollisionInfo {
+    pub name: String,
+    pub collision_rule: CollisionRule,
 }
 
 #[derive(Clone, Debug)]
@@ -1426,7 +1524,14 @@ impl ScoreboardBuilder {
     }
 
     #[must_use]
-    pub fn team(mut self, team: Team) -> Self {
+    pub fn team(mut self, mut team: Team) -> Self {
+        if let Some(old_team) = self.scoreboard.teams.remove(&team.name) {
+            self.scoreboard
+                .unindex_team_players(&old_team.name, &old_team.players);
+        }
+        if !team.players.is_empty() {
+            self.scoreboard.index_team_players(&mut team);
+        }
         self.scoreboard.teams.insert(team.name.clone(), team);
         self
     }
@@ -1715,5 +1820,97 @@ mod tests {
             })
             .collect();
         assert_eq!(slots, ["list"]);
+    }
+
+    fn make_team(name: &str, collision_rule: CollisionRule, players: Vec<String>) -> Team {
+        Team {
+            name: name.to_string(),
+            display_name: TextComponent::text(name.to_string()),
+            options: Team::ALLOW_FRIENDLY_FIRE,
+            nametag_visibility: NameTagVisibility::Always,
+            collision_rule,
+            color: NamedColor::White,
+            player_prefix: TextComponent::empty(),
+            player_suffix: TextComponent::empty(),
+            players,
+        }
+    }
+
+    #[test]
+    fn entity_to_team_index_tracks_all_team_mutations() {
+        let mut sb = Scoreboard::new();
+        sb.add_team(
+            &NoTarget,
+            make_team(
+                "red",
+                CollisionRule::Never,
+                vec!["alice".into(), "bob".into(), "alice".into()],
+            ),
+        );
+        sb.add_team(&NoTarget, make_team("blue", CollisionRule::Always, vec![]));
+
+        assert_eq!(sb.get_entity_team_name("alice"), Some("red"));
+        assert_eq!(sb.get_entity_team_name("bob"), Some("red"));
+        assert_eq!(sb.get_team("red").map(|t| t.players.len()), Some(2));
+        assert_eq!(
+            sb.get_entity_team_collision("alice"),
+            Some(TeamCollisionInfo {
+                name: "red".into(),
+                collision_rule: CollisionRule::Never,
+            })
+        );
+        assert_eq!(
+            sb.get_entity_team_friendly_fire("alice"),
+            Some(("red".into(), true))
+        );
+
+        // Moving a player between teams removes them from the old team and updates swap_remove indices.
+        sb.add_player_to_team(&NoTarget, "blue", "alice".into());
+        assert_eq!(sb.get_entity_team_name("alice"), Some("blue"));
+        assert_eq!(sb.get_entity_team_name("bob"), Some("red"));
+        assert_eq!(
+            sb.get_team("red").map(|t| t.players.as_slice()),
+            Some(&["bob".to_string()][..])
+        );
+
+        // Removing the swapped-in remaining member succeeds cleanly.
+        sb.remove_player_from_team(&NoTarget, "red", "bob");
+        assert_eq!(sb.get_entity_team_name("bob"), None);
+        assert_eq!(sb.get_team("red").map(|t| t.players.len()), Some(0));
+
+        // `update_team` re-indexes replacement membership and options.
+        let mut updated = make_team("blue", CollisionRule::PushOwnTeam, vec!["charlie".into()]);
+        updated.options = 0;
+        sb.update_team(&NoTarget, updated);
+        assert_eq!(sb.get_entity_team_name("alice"), None);
+        assert_eq!(sb.get_entity_team_name("charlie"), Some("blue"));
+        assert_eq!(
+            sb.get_entity_team_friendly_fire("charlie"),
+            Some(("blue".into(), false))
+        );
+
+        // `clear_team_players` and `remove_team` clear reverse entries.
+        sb.clear_team_players(&NoTarget, "blue");
+        assert_eq!(sb.get_entity_team_name("charlie"), None);
+        sb.add_player_to_team(&NoTarget, "blue", "dave".into());
+        assert_eq!(sb.get_entity_team_name("dave"), Some("blue"));
+        sb.remove_team(&NoTarget, "blue");
+        assert_eq!(sb.get_entity_team_name("dave"), None);
+
+        // `ScoreboardBuilder::team` indexes initial team members and handles team replacement.
+        let built = ScoreboardBuilder::new()
+            .team(make_team(
+                "green",
+                CollisionRule::Never,
+                vec!["eve".into(), "frank".into()],
+            ))
+            .team(make_team("gold", CollisionRule::Always, vec!["eve".into()]))
+            .build();
+        assert_eq!(built.get_entity_team_name("eve"), Some("gold"));
+        assert_eq!(built.get_entity_team_name("frank"), Some("green"));
+        assert_eq!(
+            built.get_team("green").map(|t| t.players.as_slice()),
+            Some(&["frank".to_string()][..])
+        );
     }
 }
