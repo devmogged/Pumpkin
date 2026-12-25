@@ -114,4 +114,18 @@ impl BiomeSupplier for BaseBiomeSupplier<'_> {
             })
             .unwrap_or_else(|| self.vanilla.biome(x, y, z, noise))
     }
+
+    fn column_can_match_biomes(
+        &self,
+        x: i32,
+        z: i32,
+        allowed_biomes: &[u16],
+        noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        if self.base.is_some() {
+            return None;
+        }
+        self.vanilla
+            .column_can_match_biomes(x, z, allowed_biomes, noise)
+    }
 }

@@ -215,6 +215,28 @@ static OVERWORLD_FLAT_TREE: LazyLock<FlatBiomeTree> =
     LazyLock::new(|| FlatBiomeTree::from_tree(&OVERWORLD_BIOME_SOURCE));
 static NETHER_FLAT_TREE: LazyLock<FlatBiomeTree> =
     LazyLock::new(|| FlatBiomeTree::from_tree(&NETHER_BIOME_SOURCE));
+static OVERWORLD_NON_SURFACE_BIOMES: LazyLock<FxHashSet<u16>> = LazyLock::new(|| {
+    fn collect(tree: &BiomeTree, out: &mut FxHashSet<u16>) {
+        match tree {
+            BiomeTree::Leaf { parameters, biome } => {
+                let depth = parameters[4];
+                if !((depth.min == 0 && depth.max == 0)
+                    || (depth.min == 10_000 && depth.max == 10_000))
+                {
+                    out.insert(u16::from(biome.id));
+                }
+            }
+            BiomeTree::Branch { nodes, .. } => {
+                for node in *nodes {
+                    collect(node, out);
+                }
+            }
+        }
+    }
+    let mut out = FxHashSet::default();
+    collect(&OVERWORLD_BIOME_SOURCE, &mut out);
+    out
+});
 
 thread_local! {
     /// A shortcut; check if last used biome is what we should use.
@@ -233,6 +255,20 @@ pub fn reset_last_biome_leaf() {
 
 pub trait BiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome;
+
+    /// Conservative column pre-check before sampling 3D terrain height for a structure start.
+    ///
+    /// Returns `Some(false)` only when it is guaranteed that no `y` in the column `(x, z)` can
+    /// resolve to a biome in `allowed_biomes`. Returns `None` when the exact `y` must be checked.
+    fn column_can_match_biomes(
+        &self,
+        _x: i32,
+        _z: i32,
+        _allowed_biomes: &[u16],
+        _noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -271,6 +307,33 @@ impl BiomeSupplier for MultiNoiseBiomeSupplier {
         LAST_FLAT_LEAF
             .with_borrow_mut(|last_result| flat_tree.get(self.flat_kind, &point_list, last_result))
     }
+
+    fn column_can_match_biomes(
+        &self,
+        x: i32,
+        z: i32,
+        allowed_biomes: &[u16],
+        noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        if self.flat_kind != FlatTreeKind::Overworld {
+            return None;
+        }
+        let non_surface = &*OVERWORLD_NON_SURFACE_BIOMES;
+        if allowed_biomes.iter().any(|id| non_surface.contains(id)) {
+            return None;
+        }
+        let point = noise.sample_surface_zero_depth(x, z)?;
+        let point_list = point.convert_to_list();
+        let surface_biome = LAST_FLAT_LEAF.with_borrow_mut(|last_result| {
+            OVERWORLD_FLAT_TREE.get(FlatTreeKind::Overworld, &point_list, last_result)
+        });
+        if allowed_biomes.contains(&(surface_biome.id as u16)) {
+            // Surface matches; still run exact-Y check in case an underground cave biome wins at start_pos.y.
+            None
+        } else {
+            Some(false)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -295,6 +358,16 @@ impl BiomeSupplier for FixedBiomeSupplier {
     ) -> &'static Biome {
         self.biome
     }
+
+    fn column_can_match_biomes(
+        &self,
+        _x: i32,
+        _z: i32,
+        allowed_biomes: &[u16],
+        _noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        Some(allowed_biomes.contains(&(self.biome.id as u16)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -310,6 +383,22 @@ impl BiomeSupplier for ActiveBiomeSupplier {
             Self::MultiNoise(supplier) => supplier.biome(x, y, z, noise),
             Self::End(supplier) => supplier.biome(x, y, z, noise),
             Self::Fixed(supplier) => supplier.biome(x, y, z, noise),
+        }
+    }
+
+    fn column_can_match_biomes(
+        &self,
+        x: i32,
+        z: i32,
+        allowed_biomes: &[u16],
+        noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        match self {
+            Self::MultiNoise(supplier) => {
+                supplier.column_can_match_biomes(x, z, allowed_biomes, noise)
+            }
+            Self::End(supplier) => supplier.column_can_match_biomes(x, z, allowed_biomes, noise),
+            Self::Fixed(supplier) => supplier.column_can_match_biomes(x, z, allowed_biomes, noise),
         }
     }
 }

@@ -36,7 +36,8 @@ impl FluidLevel {
         self.max_y
     }
 
-    const fn get_block(&self, y: i32) -> &'static Block {
+    #[must_use]
+    pub(crate) const fn get_block(&self, y: i32) -> &'static Block {
         if y < self.max_y {
             self.block
         } else {
@@ -351,6 +352,20 @@ impl WorldAquiferSampler {
 
         *cache = Some(y);
         y
+    }
+
+    pub(crate) fn skip_sampling_above_y_cached(
+        &mut self,
+        height_estimator: &mut SurfaceHeightEstimateSampler,
+    ) -> i32 {
+        Self::skip_sampling_above_y(
+            &mut self.skip_sampling_above_y,
+            self.surface_level_sample_min_x,
+            self.surface_level_sample_min_z,
+            self.surface_level_sample_max_x,
+            self.surface_level_sample_max_z,
+            height_estimator,
+        )
     }
 
     fn checked_packed_position_index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
