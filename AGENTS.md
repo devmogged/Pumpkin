@@ -23,6 +23,12 @@ Some directories have their own `AGENTS.md` with details for that area. Read it 
 - `crates/pumpkin-world/AGENTS.md`: chunk loading, world generation and how to check it against vanilla.
 - `tools/pumpkin-codegen/AGENTS.md`: generators, regenerating and generated-file churn.
 
+## Reading the source
+
+For a single file, use the agent's file reader when available. Request just the lines you need from large generated files. In PowerShell, use `Get-Content -TotalCount 20` for the first 20 lines so the shell can stop reading there.
+
+On Windows, loading a PowerShell profile can initialize a compiler toolchain on every call. For commands that work without it, such as `rg`, `git diff` and `Get-Content`, pass `login: false` to `exec_command`. Keep the profile for native builds and commands that depend on its functions, paths or SDK environment.
+
 ## Vanilla parity
 
 A gameplay change is correct when it behaves like the official server, not when it compiles and looks plausible. Reviewers compare PRs against the decompiled vanilla source, so work from that source too, not from memory or the wiki. Both are often wrong about the details that matter here: tick order, rounding, which side effects happen and when.
