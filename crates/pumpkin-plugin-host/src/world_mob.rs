@@ -23,7 +23,6 @@ use pumpkin_data::{
     villager::VillagerProfession as InternalVillagerProfession,
 };
 use pumpkin_macros::api;
-use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 use ref_cast::RefCast;
 use std::sync::{Arc, Weak, atomic::Ordering};
@@ -732,14 +731,8 @@ impl MobHandle {
             }
             MobData::Villager(villager_data) => {
                 if let Some(villager) = any.downcast_ref::<VillagerEntity>() {
-                    let mut vdata = villager
-                        .villager_data
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let prof: InternalVillagerProfession = villager_data.profession.into();
-                    vdata.profession = VarInt(prof as i32);
-                    vdata.level = VarInt(i32::from(villager_data.level));
-                    drop(vdata);
+                    villager.set_profession_and_level(prof, i32::from(villager_data.level));
                     villager
                         .xp
                         .store(villager_data.experience as i32, Ordering::Relaxed);

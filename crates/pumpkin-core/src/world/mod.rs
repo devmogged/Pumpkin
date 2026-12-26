@@ -425,6 +425,9 @@ pub struct World {
     /// Scheduled and random tick buffers, reused every tick.
     tick_data: std::sync::Mutex<pumpkin_world::level::TickData>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
+    pub(crate) block_change_gen: std::sync::atomic::AtomicU64,
+    /// Per-world count of live mobs whose `cached_job_site` points at each `GlobalPos`.
+    job_site_claimants: DashMap<crate::entity::ai::brain::memory::GlobalPos, u32, FxBuildHasher>,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -628,6 +631,8 @@ impl World {
             active_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
+            block_change_gen: std::sync::atomic::AtomicU64::new(0),
+            job_site_claimants: DashMap::default(),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -995,10 +1000,15 @@ impl World {
 
         // An active position can unload and reload between drains. Deduplicate only
         // within this pass so the replacement chunk gets its own migration.
+        let mut chunk_set_changed = false;
         for change in self.level.loaded_chunk_changes() {
+            chunk_set_changed = true;
             if let pumpkin_world::level::LoadedChunkChange::Loaded(pos) = change {
                 newly_active.push(pos);
             }
+        }
+        if chunk_set_changed {
+            self.block_change_gen.fetch_add(1, Ordering::Release);
         }
         for pos in newly_active {
             if loaded_for_poi.insert(pos)
@@ -4729,6 +4739,35 @@ impl World {
         true
     }
 
+    pub(crate) fn add_job_site_claimant(&self, pos: crate::entity::ai::brain::memory::GlobalPos) {
+        *self.job_site_claimants.entry(pos).or_insert(0) += 1;
+    }
+
+    pub(crate) fn remove_job_site_claimant(
+        &self,
+        pos: crate::entity::ai::brain::memory::GlobalPos,
+    ) {
+        let remove = self
+            .job_site_claimants
+            .get_mut(&pos)
+            .is_some_and(|mut entry| {
+                *entry = entry.saturating_sub(1);
+                *entry == 0
+            });
+        if remove {
+            self.job_site_claimants
+                .remove_if(&pos, |_, count| *count == 0);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn job_site_claimant_count(
+        &self,
+        pos: &crate::entity::ai::brain::memory::GlobalPos,
+    ) -> u32 {
+        self.job_site_claimants.get(pos).map_or(0, |count| *count)
+    }
+
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
         self.discard_entity(entity);
     }
@@ -5121,8 +5160,11 @@ impl World {
                     },
                 )?;
                 // Mark chunk dirty if it isn't already
-                if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
-                    chunk.mark_dirty(true);
+                if replaced_block_state_id != block_state_id {
+                    self.block_change_gen.fetch_add(1, Ordering::Release);
+                    if !chunk.is_dirty() {
+                        chunk.mark_dirty(true);
+                    }
                 }
                 Some(BlockChange {
                     previous: replaced_block_state_id,

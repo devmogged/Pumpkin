@@ -5,7 +5,9 @@ use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::entity::ai::behavior::temperament::Temperament;
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::ai::brain::memory::value::MemoryValue;
-use crate::entity::ai::brain::memory::{MemoryModuleId, MemoryModuleType, PackedMemories, types};
+use crate::entity::ai::brain::memory::{
+    GlobalPos, MemoryModuleId, MemoryModuleType, PackedMemories, types,
+};
 use crate::entity::ai::brain::{Brain, BrainEffect, BrainState, run_brain_effects};
 use crate::entity::ai::control::body_rotation_control::BodyRotationControl;
 use crate::entity::ai::control::jump_control::JumpControl;
@@ -175,6 +177,8 @@ pub struct MobEntity {
     pub jump_control: std::sync::Mutex<JumpControl>,
     pub body_rotation_control: std::sync::Mutex<BodyRotationControl>,
     brain: std::sync::Mutex<Option<Brain>>,
+    cached_job_site: AtomicCell<Option<GlobalPos>>,
+    has_potential_job_site: AtomicBool,
     brain_memory_clear_requested: AtomicBool,
     brain_refresh_requested: AtomicBool,
     removal_cleanup_done: AtomicBool,
@@ -383,6 +387,8 @@ impl MobEntity {
             jump_control: std::sync::Mutex::new(JumpControl::default()),
             body_rotation_control: std::sync::Mutex::new(BodyRotationControl::default()),
             brain: std::sync::Mutex::new(None),
+            cached_job_site: AtomicCell::new(None),
+            has_potential_job_site: AtomicBool::new(false),
             brain_memory_clear_requested: AtomicBool::new(false),
             brain_refresh_requested: AtomicBool::new(false),
             removal_cleanup_done: AtomicBool::new(false),
@@ -785,6 +791,7 @@ impl MobEntity {
     pub(crate) fn finish_removal(&self, mob: &dyn Mob) {
         if !self.removal_cleanup_done.swap(true, Ordering::AcqRel) {
             self.clear_brain_memories();
+            self.clear_cached_job_site(&self.living_entity.entity.world.load());
             mob.on_removed();
         }
     }
@@ -793,6 +800,40 @@ impl MobEntity {
         self.brain_memory_clear_requested
             .store(true, Ordering::Release);
         self.process_brain_memory_clear();
+    }
+
+    #[inline]
+    pub(crate) fn cached_job_site(&self) -> Option<GlobalPos> {
+        self.cached_job_site.load()
+    }
+
+    #[inline]
+    pub(crate) fn has_potential_job_site(&self) -> bool {
+        self.has_potential_job_site.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_cached_job_site(&self, world: &World) {
+        if let Some(old_pos) = self.cached_job_site.swap(None) {
+            world.remove_job_site_claimant(old_pos);
+        }
+    }
+
+    fn sync_brain_caches(&self, brain: &Brain) {
+        let job_site = brain.get(types::JOB_SITE).copied();
+        let prev = self.cached_job_site.swap(job_site);
+        if prev != job_site {
+            let world = self.living_entity.entity.world.load();
+            if let Some(old_pos) = prev {
+                world.remove_job_site_claimant(old_pos);
+            }
+            if let Some(new_pos) = job_site {
+                world.add_job_site_claimant(new_pos);
+            }
+        }
+        self.has_potential_job_site.store(
+            brain.has_memory_value(types::POTENTIAL_JOB_SITE.id()),
+            Ordering::Release,
+        );
     }
 
     fn process_brain_memory_clear(&self) {
@@ -807,6 +848,7 @@ impl MobEntity {
             };
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
+                self.sync_brain_caches(brain);
             }
         }
     }
@@ -852,7 +894,9 @@ impl MobEntity {
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
             }
-            callback(brain)
+            let r = callback(brain);
+            self.sync_brain_caches(brain);
+            r
         };
         self.process_brain_memory_clear();
         result
@@ -860,10 +904,13 @@ impl MobEntity {
 
     /// Installs an already built brain, such as one restored from saved memories.
     pub fn set_brain(&self, brain: Brain) {
-        *self
+        let mut slot = self
             .brain
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(brain);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sync_brain_caches(&brain);
+        *slot = Some(brain);
+        drop(slot);
         self.process_brain_memory_clear();
     }
 
@@ -4241,6 +4288,18 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
         entity.pos.load(),
         &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
     );
+}
+
+impl Drop for MobEntity {
+    fn drop(&mut self) {
+        if let Some(old_pos) = self.cached_job_site.swap(None) {
+            self.living_entity
+                .entity
+                .world
+                .load()
+                .remove_job_site_claimant(old_pos);
+        }
+    }
 }
 
 #[cfg(test)]
