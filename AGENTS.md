@@ -152,6 +152,8 @@ Change what the task needs and nothing else. If the task is ambiguous, pick the 
 
 ## Checking your work
 
+While editing Rust, run `python tools/check_fmt.py` for quick feedback. It checks the working copies of staged, unstaged and new Rust files against `HEAD`, excluding generated `pumpkin-data` modules. It skips child modules unless they also changed. Run the full `cargo fmt --check` before submitting a PR, including for changes already committed.
+
 CI only runs on the affected packages (`.github/scripts/ci_packages.py`). Locally, run it on the crates you touched plus the crates that depend on them. `cargo-nextest` installs with `cargo install`, and `typos` is `typos-cli` on crates.io.
 
 ```bash
