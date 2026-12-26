@@ -63,20 +63,27 @@ RUST_CI_IGNORED_FILES = {
     ".editorconfig",
     ".envrc",
     ".gitignore",
+    "AGENTS.md",
     "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
     "Dockerfile",
+    "INTEGRATION_TESTING.md",
     "LICENSE",
     "README.md",
     "SECURITY.md",
     "assets/NOTICE.md",
     "assets/bedrock/README.md",
+    "crates/pumpkin-plugin-wit/AGENTS.md",
+    "crates/pumpkin-protocol/AGENTS.md",
+    "crates/pumpkin-world/AGENTS.md",
     "default.nix",
     "docker-compose.yml",
     "egg-pumpkin.json",
     "flake.lock",
     "flake.nix",
     "shell.nix",
+    "tools/pumpkin-codegen/AGENTS.md",
+    "tools/pumpkin-headless-client-bot/AGENTS.md",
     "typos.toml",
 }
 
@@ -171,7 +178,11 @@ def changed_paths(base: str, head: str) -> list[Path]:
 
 
 def has_wit_changes(changed: list[Path]) -> bool:
-    return any(path == WIT_ROOT or WIT_ROOT in path.parents for path in changed)
+    return any(
+        (path == WIT_ROOT or WIT_ROOT in path.parents)
+        and not is_rust_ci_ignored_change(path)
+        for path in changed
+    )
 
 
 def reverse_dependency_closure(
@@ -201,6 +212,9 @@ def select_packages(
         if path_text in FULL_REBUILD_PATHS or path_text.startswith(".cargo/"):
             return all_packages, True, f"Workspace file changed: {path_text}"
 
+        if is_rust_ci_ignored_change(path):
+            continue
+
         matching_roots = [
             root for root in package_roots if path == root or root in path.parents
         ]
@@ -216,9 +230,6 @@ def select_packages(
                 for package in WIT_CONSUMER_PACKAGES
                 if package in reverse_dependencies
             )
-            continue
-
-        if is_rust_ci_ignored_change(path):
             continue
 
         # Unknown repository-level inputs may be consumed by build scripts or
