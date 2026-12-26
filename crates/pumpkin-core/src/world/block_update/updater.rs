@@ -254,6 +254,26 @@ pub(super) fn update_neighbor(world: &Arc<World>, position: &BlockPos, source_bl
     );
 }
 
+pub(super) fn update_neighbors_batch(
+    world: &Arc<World>,
+    positions: &[BlockPos],
+    source_block: &Block,
+) {
+    if positions.is_empty() {
+        return;
+    }
+    let source_block = source_block.id;
+    submit(
+        world,
+        positions.iter().map(|&position| UpdateKind::Neighbor {
+            source_position: position,
+            direction: None,
+            source_block,
+            include_fluid: false,
+        }),
+    );
+}
+
 pub(super) fn update_shape(
     world: &Arc<World>,
     position: &BlockPos,

@@ -93,6 +93,14 @@ impl World {
         updater::update_neighbor(self, neighbor_block_pos, source_block);
     }
 
+    pub(crate) fn update_neighbors_batch(
+        self: &Arc<Self>,
+        positions: &[BlockPos],
+        source_block: &Block,
+    ) {
+        updater::update_neighbors_batch(self, positions, source_block);
+    }
+
     fn execute_neighbor_update(
         self: &Arc<Self>,
         position: &BlockPos,
