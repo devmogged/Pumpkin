@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::registry::{Registry, RegistryEntryData};
@@ -107,6 +107,7 @@ pub struct DynamicRegistryManager {
     sent_to_client: AtomicBool,
     base_registries: HashMap<String, DynamicRegistry>,
     base_synced_order: Vec<String>,
+    revision: AtomicU64,
 }
 
 /// Why [`DynamicRegistryManager::register_entry`] refused an entry.
@@ -149,7 +150,13 @@ impl DynamicRegistryManager {
             synced_order: RwLock::new(synced_order),
             has_runtime_entries: AtomicBool::new(false),
             sent_to_client: AtomicBool::new(false),
+            revision: AtomicU64::new(0),
         }
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     /// Merges custom datapack entries into the dynamic registries.
@@ -221,6 +228,7 @@ impl DynamicRegistryManager {
         }
         *reg_guard = merged_registries;
         *order_guard = order;
+        self.revision.fetch_add(1, Ordering::Release);
         publish(custom_registries);
         Ok(())
     }
@@ -277,6 +285,7 @@ impl DynamicRegistryManager {
             pumpkin_world::biome::custom::register(id, &normalized_entry);
         }
         self.has_runtime_entries.store(true, Ordering::Relaxed);
+        self.revision.fetch_add(1, Ordering::Release);
         Ok(raw_id)
     }
 
