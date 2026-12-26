@@ -581,6 +581,47 @@ mod block_transformer_tests {
     }
 }
 
+#[cfg(all(test, feature = "recipes", feature = "item", feature = "tag"))]
+mod cooking_recipe_index_tests {
+    use crate::item::Item;
+    use crate::recipes::{
+        CookingRecipeKind, CookingRecipeType, RECIPES_COOKING, get_cooking_recipe_with_ingredient,
+    };
+
+    #[test]
+    fn cooking_recipe_index_matches_linear_scan() {
+        let kinds = [
+            CookingRecipeKind::Blasting,
+            CookingRecipeKind::Smelting,
+            CookingRecipeKind::Smoking,
+            CookingRecipeKind::CampfireCooking,
+        ];
+        for item in (0u16..).map_while(Item::from_id) {
+            for kind in &kinds {
+                let expected = RECIPES_COOKING
+                    .iter()
+                    .find_map(|entry| match (entry, kind) {
+                        (CookingRecipeType::Blasting(r), CookingRecipeKind::Blasting)
+                        | (CookingRecipeType::Smelting(r), CookingRecipeKind::Smelting)
+                        | (CookingRecipeType::Smoking(r), CookingRecipeKind::Smoking)
+                        | (
+                            CookingRecipeType::CampfireCooking(r),
+                            CookingRecipeKind::CampfireCooking,
+                        ) => r.ingredient.match_item(item).then_some(r.recipe_id),
+                        _ => None,
+                    });
+                let actual =
+                    get_cooking_recipe_with_ingredient(item, kind.clone()).map(|r| r.recipe_id);
+                assert_eq!(
+                    actual, expected,
+                    "mismatch for {} ({kind:?})",
+                    item.registry_key
+                );
+            }
+        }
+    }
+}
+
 #[cfg(feature = "trial_spawner")]
 #[rustfmt::skip]
 #[path = "generated/trial_spawner.rs"]

@@ -2,6 +2,7 @@
 use crate::item::Item;
 use crate::tag::Taggable;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 #[derive(Clone, Debug, Serialize)]
 pub enum SpecialCraftingRecipe {
     Dye {
@@ -25672,11 +25673,71 @@ pub fn get_trim_material_for_item(item: &Item) -> Option<&'static str> {
         _ => None,
     }
 }
+const fn cooking_kind_index(kind: &CookingRecipeKind) -> usize {
+    match kind {
+        CookingRecipeKind::Blasting => 0,
+        CookingRecipeKind::Smelting => 1,
+        CookingRecipeKind::Smoking => 2,
+        CookingRecipeKind::CampfireCooking => 3,
+    }
+}
+const fn cooking_recipe_from_entry(entry: &CookingRecipeType) -> &CookingRecipe {
+    match entry {
+        CookingRecipeType::Blasting(r)
+        | CookingRecipeType::Smelting(r)
+        | CookingRecipeType::Smoking(r)
+        | CookingRecipeType::CampfireCooking(r) => r,
+    }
+}
+static COOKING_RECIPE_BY_ITEM: LazyLock<[Box<[u16]>; 4]> = LazyLock::new(|| {
+    let count = (0u16..)
+        .take_while(|&id| Item::from_id(id).is_some())
+        .count();
+    let mut tables: [Box<[u16]>; 4] =
+        std::array::from_fn(|_| vec![u16::MAX; count].into_boxed_slice());
+    for (recipe_idx, entry) in RECIPES_COOKING.iter().enumerate() {
+        let kind_idx = cooking_kind_index(&CookingRecipeKind::from(entry));
+        let cooking = cooking_recipe_from_entry(entry);
+        let idx = u16::try_from(recipe_idx).expect("cooking recipe index overflow");
+        let table = &mut tables[kind_idx];
+        let names = match &cooking.ingredient {
+            RecipeIngredientTypes::Simple(name) => Some(std::slice::from_ref(name)),
+            RecipeIngredientTypes::OneOf(names) => Some(*names),
+            RecipeIngredientTypes::Tagged(_) => None,
+        };
+        if let Some(names) = names {
+            for &name in names {
+                if let Some(item) = Item::from_registry_key(name)
+                    && cooking.ingredient.match_item(item)
+                    && let Some(slot) = table.get_mut(usize::from(item.id))
+                    && *slot == u16::MAX
+                {
+                    *slot = idx;
+                }
+            }
+        } else {
+            for (item_idx, slot) in table.iter_mut().enumerate() {
+                if *slot == u16::MAX
+                    && let Some(item) = Item::from_id(item_idx as u16)
+                    && cooking.ingredient.match_item(item)
+                {
+                    *slot = idx;
+                }
+            }
+        }
+    }
+    tables
+});
 #[must_use]
 pub fn get_cooking_recipe_with_ingredient(
     ingredient: &Item,
     recipe_type: CookingRecipeKind,
 ) -> Option<&'static CookingRecipe> {
+    let kind_idx = cooking_kind_index(&recipe_type);
+    if let Some(&idx) = COOKING_RECIPE_BY_ITEM[kind_idx].get(usize::from(ingredient.id)) {
+        return (idx != u16::MAX)
+            .then(|| cooking_recipe_from_entry(&RECIPES_COOKING[usize::from(idx)]));
+    }
     RECIPES_COOKING
         .iter()
         .find_map(|recipe| match (recipe, &recipe_type) {
@@ -25698,13 +25759,123 @@ pub fn get_cooking_recipe_with_ingredient(
 #[doc = r#" Recipe IDs are in vanilla format like `"minecraft:iron_ingot_from_smelting_iron_ore"`"#]
 #[must_use]
 pub fn get_recipe_experience(recipe_id: &str) -> Option<f32> {
-    RECIPES_COOKING.iter().find_map(|recipe| {
-        let cooking_recipe = match recipe {
-            CookingRecipeType::Blasting(r)
-            | CookingRecipeType::Smelting(r)
-            | CookingRecipeType::Smoking(r)
-            | CookingRecipeType::CampfireCooking(r) => r,
-        };
-        (cooking_recipe.recipe_id == recipe_id).then_some(cooking_recipe.experience)
-    })
+    match recipe_id {
+        "minecraft:baked_potato" => Some(0.35f32),
+        "minecraft:baked_potato_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:baked_potato_from_smoking" => Some(0.35f32),
+        "minecraft:black_glazed_terracotta" => Some(0.1f32),
+        "minecraft:blue_glazed_terracotta" => Some(0.1f32),
+        "minecraft:brick" => Some(0.3f32),
+        "minecraft:brown_glazed_terracotta" => Some(0.1f32),
+        "minecraft:charcoal" => Some(0.15f32),
+        "minecraft:coal_from_blasting_coal_ore" => Some(0.1f32),
+        "minecraft:coal_from_blasting_deepslate_coal_ore" => Some(0.1f32),
+        "minecraft:coal_from_smelting_coal_ore" => Some(0.1f32),
+        "minecraft:coal_from_smelting_deepslate_coal_ore" => Some(0.1f32),
+        "minecraft:cooked_beef" => Some(0.35f32),
+        "minecraft:cooked_beef_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:cooked_beef_from_smoking" => Some(0.35f32),
+        "minecraft:cooked_chicken" => Some(0.35f32),
+        "minecraft:cooked_chicken_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:cooked_chicken_from_smoking" => Some(0.35f32),
+        "minecraft:cooked_cod" => Some(0.35f32),
+        "minecraft:cooked_cod_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:cooked_cod_from_smoking" => Some(0.35f32),
+        "minecraft:cooked_mutton" => Some(0.35f32),
+        "minecraft:cooked_mutton_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:cooked_mutton_from_smoking" => Some(0.35f32),
+        "minecraft:cooked_porkchop" => Some(0.35f32),
+        "minecraft:cooked_porkchop_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:cooked_porkchop_from_smoking" => Some(0.35f32),
+        "minecraft:cooked_rabbit" => Some(0.35f32),
+        "minecraft:cooked_rabbit_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:cooked_rabbit_from_smoking" => Some(0.35f32),
+        "minecraft:cooked_salmon" => Some(0.35f32),
+        "minecraft:cooked_salmon_from_campfire_cooking" => Some(0.35f32),
+        "minecraft:cooked_salmon_from_smoking" => Some(0.35f32),
+        "minecraft:copper_ingot_from_blasting_copper_ore" => Some(0.7f32),
+        "minecraft:copper_ingot_from_blasting_deepslate_copper_ore" => Some(0.7f32),
+        "minecraft:copper_ingot_from_blasting_raw_copper" => Some(0.7f32),
+        "minecraft:copper_ingot_from_smelting_copper_ore" => Some(0.7f32),
+        "minecraft:copper_ingot_from_smelting_deepslate_copper_ore" => Some(0.7f32),
+        "minecraft:copper_ingot_from_smelting_raw_copper" => Some(0.7f32),
+        "minecraft:copper_nugget_from_blasting" => Some(0.1f32),
+        "minecraft:copper_nugget_from_smelting" => Some(0.1f32),
+        "minecraft:cracked_deepslate_bricks" => Some(0.1f32),
+        "minecraft:cracked_deepslate_tiles" => Some(0.1f32),
+        "minecraft:cracked_nether_bricks" => Some(0.1f32),
+        "minecraft:cracked_polished_blackstone_bricks" => Some(0.1f32),
+        "minecraft:cracked_stone_bricks" => Some(0.1f32),
+        "minecraft:cyan_glazed_terracotta" => Some(0.1f32),
+        "minecraft:deepslate" => Some(0.1f32),
+        "minecraft:diamond_from_blasting_deepslate_diamond_ore" => Some(1f32),
+        "minecraft:diamond_from_blasting_diamond_ore" => Some(1f32),
+        "minecraft:diamond_from_smelting_deepslate_diamond_ore" => Some(1f32),
+        "minecraft:diamond_from_smelting_diamond_ore" => Some(1f32),
+        "minecraft:dried_kelp_from_campfire_cooking" => Some(0.1f32),
+        "minecraft:dried_kelp_from_smelting" => Some(0.1f32),
+        "minecraft:dried_kelp_from_smoking" => Some(0.1f32),
+        "minecraft:emerald_from_blasting_deepslate_emerald_ore" => Some(1f32),
+        "minecraft:emerald_from_blasting_emerald_ore" => Some(1f32),
+        "minecraft:emerald_from_smelting_deepslate_emerald_ore" => Some(1f32),
+        "minecraft:emerald_from_smelting_emerald_ore" => Some(1f32),
+        "minecraft:glass" => Some(0.1f32),
+        "minecraft:gold_ingot_from_blasting_deepslate_gold_ore" => Some(1f32),
+        "minecraft:gold_ingot_from_blasting_gold_ore" => Some(1f32),
+        "minecraft:gold_ingot_from_blasting_nether_gold_ore" => Some(1f32),
+        "minecraft:gold_ingot_from_blasting_raw_gold" => Some(1f32),
+        "minecraft:gold_ingot_from_smelting_deepslate_gold_ore" => Some(1f32),
+        "minecraft:gold_ingot_from_smelting_gold_ore" => Some(1f32),
+        "minecraft:gold_ingot_from_smelting_nether_gold_ore" => Some(1f32),
+        "minecraft:gold_ingot_from_smelting_raw_gold" => Some(1f32),
+        "minecraft:gold_nugget_from_blasting" => Some(0.1f32),
+        "minecraft:gold_nugget_from_smelting" => Some(0.1f32),
+        "minecraft:gray_glazed_terracotta" => Some(0.1f32),
+        "minecraft:green_dye" => Some(1f32),
+        "minecraft:green_glazed_terracotta" => Some(0.1f32),
+        "minecraft:iron_ingot_from_blasting_deepslate_iron_ore" => Some(0.7f32),
+        "minecraft:iron_ingot_from_blasting_iron_ore" => Some(0.7f32),
+        "minecraft:iron_ingot_from_blasting_raw_iron" => Some(0.7f32),
+        "minecraft:iron_ingot_from_smelting_deepslate_iron_ore" => Some(0.7f32),
+        "minecraft:iron_ingot_from_smelting_iron_ore" => Some(0.7f32),
+        "minecraft:iron_ingot_from_smelting_raw_iron" => Some(0.7f32),
+        "minecraft:iron_nugget_from_blasting" => Some(0.1f32),
+        "minecraft:iron_nugget_from_smelting" => Some(0.1f32),
+        "minecraft:lapis_lazuli_from_blasting_deepslate_lapis_ore" => Some(0.2f32),
+        "minecraft:lapis_lazuli_from_blasting_lapis_ore" => Some(0.2f32),
+        "minecraft:lapis_lazuli_from_smelting_deepslate_lapis_ore" => Some(0.2f32),
+        "minecraft:lapis_lazuli_from_smelting_lapis_ore" => Some(0.2f32),
+        "minecraft:leaf_litter" => Some(0.1f32),
+        "minecraft:light_blue_glazed_terracotta" => Some(0.1f32),
+        "minecraft:light_gray_glazed_terracotta" => Some(0.1f32),
+        "minecraft:lime_dye_from_smelting" => Some(0.1f32),
+        "minecraft:lime_glazed_terracotta" => Some(0.1f32),
+        "minecraft:magenta_glazed_terracotta" => Some(0.1f32),
+        "minecraft:nether_brick" => Some(0.1f32),
+        "minecraft:netherite_scrap" => Some(2f32),
+        "minecraft:netherite_scrap_from_blasting" => Some(2f32),
+        "minecraft:orange_glazed_terracotta" => Some(0.1f32),
+        "minecraft:pink_glazed_terracotta" => Some(0.1f32),
+        "minecraft:popped_chorus_fruit" => Some(0.1f32),
+        "minecraft:purple_glazed_terracotta" => Some(0.1f32),
+        "minecraft:quartz" => Some(0.2f32),
+        "minecraft:quartz_from_blasting" => Some(0.2f32),
+        "minecraft:red_glazed_terracotta" => Some(0.1f32),
+        "minecraft:redstone_from_blasting_deepslate_redstone_ore" => Some(0.7f32),
+        "minecraft:redstone_from_blasting_redstone_ore" => Some(0.7f32),
+        "minecraft:redstone_from_smelting_deepslate_redstone_ore" => Some(0.7f32),
+        "minecraft:redstone_from_smelting_redstone_ore" => Some(0.7f32),
+        "minecraft:resin_brick" => Some(0.1f32),
+        "minecraft:smooth_basalt" => Some(0.1f32),
+        "minecraft:smooth_quartz" => Some(0.1f32),
+        "minecraft:smooth_red_sandstone" => Some(0.1f32),
+        "minecraft:smooth_sandstone" => Some(0.1f32),
+        "minecraft:smooth_stone" => Some(0.1f32),
+        "minecraft:sponge" => Some(0.15f32),
+        "minecraft:stone" => Some(0.1f32),
+        "minecraft:terracotta" => Some(0.35f32),
+        "minecraft:white_glazed_terracotta" => Some(0.1f32),
+        "minecraft:yellow_glazed_terracotta" => Some(0.1f32),
+        _ => None,
+    }
 }
