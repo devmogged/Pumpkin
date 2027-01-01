@@ -631,7 +631,9 @@ impl PathNavigation {
             } else if let Some(entity) = entity {
                 entity.entity.nav_watching.store(false, Ordering::Release);
             }
-        } else if let Some(entity) = entity {
+        } else if let Some(entity) = entity
+            && entity.entity.nav_watching.load(Ordering::Acquire)
+        {
             entity
                 .entity
                 .world

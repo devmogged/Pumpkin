@@ -2911,18 +2911,18 @@ impl Entity {
             let new_block_pos = BlockPos::floored_v(new_position);
             let chunk = new_block_pos.chunk_position();
             let cross_chunk = new_block_pos != old_block_pos && chunk != self.chunk_pos.load();
-            let mut nav_move_before_seq = None;
-            if cross_chunk {
+            let nav_move_before_seq = if cross_chunk {
                 let world = self.world.load();
+                let seq = world.navigation_change_sequence.load(Ordering::SeqCst);
                 if self.nav_watching.load(Ordering::SeqCst) {
                     world
                         .navigation_index
                         .prepare_entity_move(self.entity_id, new_position);
-                } else {
-                    nav_move_before_seq =
-                        Some(world.navigation_change_sequence.load(Ordering::SeqCst));
                 }
-            }
+                Some(seq)
+            } else {
+                None
+            };
             self.pos.store(new_position);
 
             let bounds = self.current_bounding_box(new_position, &self.entity_dimension.load());
@@ -2943,12 +2943,14 @@ impl Entity {
                     self.update_region_membership(&world, Some(bounds));
                     std::sync::atomic::fence(Ordering::SeqCst);
                     if self.nav_watching.load(Ordering::SeqCst) {
-                        world.navigation_index.on_entity_moved(
+                        let continuously_covered = world.navigation_index.on_entity_moved(
                             self.entity_id,
                             &self.nav_watching,
                             &self.pos,
                         );
-                        if let Some(before_seq) = nav_move_before_seq {
+                        if !continuously_covered
+                            && let Some(before_seq) = nav_move_before_seq
+                        {
                             self.replay_navigation_changes_after_move(&world, before_seq);
                         }
                     }

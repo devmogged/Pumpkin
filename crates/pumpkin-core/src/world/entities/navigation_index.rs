@@ -399,20 +399,24 @@ impl NavigationBlockIndex {
 
     /// Updates a navigating mob's anchored chunk bounds after it crosses a chunk boundary.
     /// Clears `nav_watching` under the write lock if the entity is no longer registered.
+    ///
+    /// Returns `true` when no replay is needed (the entity is no longer registered or its
+    /// move was continuously covered by `prepare_entity_move`).
     pub fn on_entity_moved(
         &self,
         entity_id: i32,
         nav_watching: &AtomicBool,
         entity_pos: &AtomicCell<Vector3<f64>>,
-    ) {
+    ) -> bool {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(existing) = state.entries.get(&entity_id).copied() else {
             nav_watching.store(false, Ordering::Release);
-            return;
+            return true;
         };
+        let continuously_covered = existing.pending_pos.is_some();
         let new_pos = entity_pos.load();
         let new_coverage = NavEntry::compute_coverage(existing.end_pos, new_pos, existing.radius);
         let updated = NavEntry {
@@ -426,6 +430,7 @@ impl NavigationBlockIndex {
             state.remove_coverage(entity_id, existing.coverage);
             state.insert_coverage(entity_id, new_coverage);
         }
+        continuously_covered
     }
 
     pub fn unregister(&self, entity_id: i32, nav_watching: Option<&AtomicBool>) {
@@ -517,9 +522,12 @@ mod tests {
             &[42]
         );
 
-        // Finalizing the teleport shifts anchored coverage to the new midpoint.
+        // Finalizing the teleport shifts anchored coverage to the new midpoint and reports
+        // continuous coverage from `prepare_entity_move`.
         pos.store(dest);
-        index.on_entity_moved(42, &watching, &pos);
+        assert!(index.on_entity_moved(42, &watching, &pos));
+        // An unprepared move (e.g., overlapping first registration) signals replay is needed.
+        assert!(!index.on_entity_moved(42, &watching, &pos));
         assert!(watching.load(Ordering::Acquire));
         let new_mid = index.collect_candidates(BlockPos::new(500, 64, 500));
         assert_eq!(new_mid.as_slice(), &[42]);
